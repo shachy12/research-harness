@@ -35,12 +35,11 @@ function setup({ initRepo = true } = {}) {
 
 const root = () => repo.listNodes('p').find((n) => n.parentIds.length === 0)!;
 
-/** Make the node's copy, run `edit` in it, and commit like a reply would. */
+/** Make the node's copy and run `edit` in it, like a reply would (which leaves it uncommitted). */
 async function work(node: DagNode, edit: (dir: string) => void) {
   const copy = await worktrees.ensure(project, repo.snapshot('p'), node);
   repo.setGitInfo(node.id, copy.branch, null);
   edit(copy.editDir);
-  await worktrees.commit(project, node.id, `${node.title}: reply`);
   return copy;
 }
 
@@ -74,16 +73,19 @@ describe('Worktrees', () => {
       writeFileSync(config, '[user]\n\tname = Ada Lovelace\n\temail = ada@example.com\n');
       const a = child(root(), 'A');
       await work(a, (dir) => writeFileSync(path.join(dir, 'a.txt'), 'a\n'));
+      await worktrees.commit(project, a.id, 'reply');
       expect(author(a)).toBe('Ada Lovelace <ada@example.com>');
 
       writeFileSync(config, '[user]\n\tname = Ada Lovelace\n');
       const b = child(root(), 'B');
       await work(b, (dir) => writeFileSync(path.join(dir, 'b.txt'), 'b\n'));
+      await worktrees.commit(project, b.id, 'reply');
       expect(author(b)).toBe('Ada Lovelace <harness@localhost>');
 
       writeFileSync(config, '');
       const c = child(root(), 'C');
       await work(c, (dir) => writeFileSync(path.join(dir, 'c.txt'), 'c\n'));
+      await worktrees.commit(project, c.id, 'reply');
       expect(author(c)).toBe('Harness <harness@localhost>');
     } finally {
       vi.unstubAllEnvs();
@@ -161,7 +163,8 @@ describe('Worktrees', () => {
     await work(root(), (dir) => writeFileSync(path.join(dir, 'a.txt'), 'from root\n'));
     const r = root();
     const [b1, b2] = [child(r, 'B1'), child(r, 'B2')];
-    // The parent's folder is gone (an earlier version removed folders): its branch still holds the files.
+    // The parent's folder is gone (an earlier version committed it and removed it): its branch still holds the files.
+    await worktrees.commit(project, r.id, 'reply');
     gitIn(folder, 'worktree', 'remove', '--force', worktrees.worktreeOf(project, r.id));
 
     const c1 = await work(b1, (dir) => writeFileSync(path.join(dir, 'b1.txt'), 'one\n'));
@@ -175,8 +178,12 @@ describe('Worktrees', () => {
     await work(root(), (dir) => writeFileSync(path.join(dir, 'a.txt'), 'at the fork\n'));
     const r = root();
     const b = child(r, 'B');
-    await worktrees.fork(project, r.id, [b.id], 'forked');
+    const tip = gitIn(folder, 'rev-parse', Worktrees.branchOf(r.id));
+    await worktrees.fork(project, r.id, [b.id]);
     expect(existsSync(worktrees.worktreeOf(project, r.id))).toBe(true); // the parent keeps its copy
+    // Nothing was committed: the parent's branch didn't move, its edit is still uncommitted.
+    expect(gitIn(folder, 'rev-parse', Worktrees.branchOf(r.id))).toBe(tip);
+    expect(gitIn(worktrees.worktreeOf(project, r.id), 'status', '--porcelain')).toContain('a.txt');
 
     await work(r, (dir) => writeFileSync(path.join(dir, 'a.txt'), 'after the fork\n')); // before B first runs
     const copy = await work(b, () => {});
@@ -263,7 +270,7 @@ describe('Worktrees', () => {
     await work(root(), (dir) => writeFileSync(path.join(dir, 'a.txt'), 'from root\n'));
     const r = root();
     const forked = child(r, 'Forked');
-    await worktrees.fork(project, r.id, [forked.id], 'forked');
+    await worktrees.fork(project, r.id, [forked.id]);
     const later = child(r, 'Later');
 
     const forkedFiles = await worktrees.files(project, repo.snapshot('p'), forked);
@@ -279,6 +286,7 @@ describe('Worktrees', () => {
 
   it('brings back a folder an earlier version removed, from the node’s branch', async () => {
     await work(root(), (dir) => writeFileSync(path.join(dir, 'kept.txt'), 'kept\n'));
+    await worktrees.commit(project, root().id, 'reply'); // earlier versions committed before removing
     const dir = worktrees.worktreeOf(project, root().id);
     gitIn(folder, 'worktree', 'remove', '--force', dir);
     expect(existsSync(dir)).toBe(false);
@@ -295,9 +303,14 @@ describe('Worktrees', () => {
     const copyA = await work(a, (dir) => writeFileSync(path.join(dir, 'a.txt'), 'a\n'));
     await work(b, () => {});
     writeFileSync(path.join(copyA.editDir, 'by-hand.txt'), 'edited in VS Code\n'); // after A's last reply
+    const tip = gitIn(folder, 'rev-parse', copyA.branch);
     const m = repo.createNode({ projectId: 'p', title: 'M', parentIds: [a.id, b.id] });
     const copy = await worktrees.ensure(project, repo.snapshot('p'), m);
     expect(readFileSync(path.join(copy.editDir, 'by-hand.txt'), 'utf8')).toBe('edited in VS Code\n');
+    expect(readFileSync(path.join(copy.editDir, 'a.txt'), 'utf8')).toBe('a\n');
+    // A's copy wasn't committed for the merge.
+    expect(gitIn(folder, 'rev-parse', copyA.branch)).toBe(tip);
+    expect(gitIn(copyA.worktree, 'status', '--porcelain')).toContain('by-hand.txt');
   });
 });
 
