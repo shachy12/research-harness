@@ -204,7 +204,12 @@ export function useNodeDetail(nodeId: string, enabled = true) {
     // staleTime would skip that): the opening scroll position depends on what has been read.
     refetchOnMount: 'always',
     // A merge writing its results starts its reply when they're done: keep checking so the chat sees it.
-    refetchInterval: (query) => (query.state.data?.titlePending || query.state.data?.merge?.running || query.state.data?.compacting?.running ? 1500 : false),
+    refetchInterval: (query) => {
+      const d = query.state.data
+      if (d?.titlePending || d?.merge?.running || d?.compacting?.running) return 1500
+      // A node working in the project folder: notice when another one starts or stops working there.
+      return d?.node.direct && !d.running ? 3000 : false
+    },
   })
 }
 

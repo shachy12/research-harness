@@ -2,7 +2,7 @@ import { type Attachment, type DagNode, type ForkProposal, type ModelsResponse, 
 import { XIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { useFork, useModels } from '@/api/queries'
+import { useFork, useGraph, useModels } from '@/api/queries'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
@@ -17,6 +17,7 @@ import { formatTokens } from '@/lib/tokens'
 import { useDropZone } from '@/lib/useDropZone'
 import { cn } from '@/lib/utils'
 import { SandboxSwitch } from '@/features/sandbox/SandboxSwitch'
+import { DirectCheckbox } from '@/features/direct/DirectCheckbox'
 
 /** A list item picked in the chat: the branch it becomes starts from its text and is named after it. */
 export interface ForkItem {
@@ -40,11 +41,13 @@ interface Branch {
   settings: ModelSettings
   /** Starts from a compact of the parent's conversation instead of all of it (off by default). */
   compact: boolean
+  /** Works in the project folder itself, with no copy (off by default). */
+  direct: boolean
 }
 
 let nextId = 0
 const newBranch = (settings: ModelSettings, item: ForkItem | null = null): Branch =>
-  ({ id: nextId++, item, edited: null, title: null, attachments: [], uploading: false, settings, compact: false })
+  ({ id: nextId++, item, edited: null, title: null, attachments: [], uploading: false, settings, compact: false, direct: false })
 
 /** The branches to start with: one per picked item, one per proposed branch, or one empty one. */
 function initialBranches(settings: ModelSettings, items?: ForkItem[], proposal?: ForkProposal): Branch[] {
@@ -95,6 +98,11 @@ export function ForkDialog({ node, inheritedTokens, existingBranches, items, pro
   const filled = branches.filter((b) => promptOf(b).trim())
   const uploading = branches.some((b) => b.uploading)
   const canCreate = filled.length > 0 && !uploading && !fork.isPending
+  // Only one node of the project works in the project folder at a time.
+  const directCount = filled.filter((b) => b.direct).length
+  // A branch working in the project folder has no copy to start from anywhere: the two options exclude each other.
+  const anyDirect = branches.some((b) => b.direct)
+  const folderHolder = useGraph(node.projectId).data?.nodes.find((n) => n.direct && n.running)
   const create = () => {
     if (!canCreate) return
     fork.mutate(
@@ -107,6 +115,7 @@ export function ForkDialog({ node, inheritedTokens, existingBranches, items, pro
           title: b.item?.title ?? b.title ?? undefined,
           attachments: b.attachments,
           compact: b.compact,
+          direct: b.direct,
           // Left out, the server gives the branch its parent's setting.
           ...(b.settings.model !== node.model || b.settings.effort !== node.effort ? b.settings : {}),
         })),
@@ -170,6 +179,9 @@ export function ForkDialog({ node, inheritedTokens, existingBranches, items, pro
               catalog={catalog}
               parentSettings={parentSettings}
               contextTokens={inheritedTokens}
+              sandboxed={sandboxed}
+              untrusted={untrusted}
+              filesFromProject={filesFromProject}
               autoFocus={i === 0 && !items?.length}
               onChange={(change) => update(branch.id, change)}
               onRemove={branches.length > 1 ? () => setBranches((list) => list.filter((b) => b.id !== branch.id)) : undefined}
@@ -188,17 +200,20 @@ export function ForkDialog({ node, inheritedTokens, existingBranches, items, pro
             </Button>
           </div>
           {catalog?.canEdit && (
-            <label className="flex items-start gap-2 rounded-lg border px-3 py-2 text-sm">
+            <label className={cn('flex items-start gap-2 rounded-lg border px-3 py-2 text-sm', anyDirect && 'opacity-60')}>
               <input
                 type="checkbox"
                 className="mt-0.5 size-4 accent-primary"
                 checked={filesFromProject}
+                disabled={anyDirect}
                 onChange={(e) => setFilesFromProject(e.target.checked)}
               />
               <span>
                 {node.targetBranch ? <>Start the files from <code className="font-mono">{node.targetBranch}</code></> : <>Start the files from the project folder&apos;s branch</>}
                 <span className="block text-xs text-muted-foreground">
-                  {filesFromProject
+                  {anyDirect
+                    ? 'Not with a branch working in the project folder: it has no copy, and works on the files as they are there. Untick "Work in the project folder" to choose this.'
+                    : filesFromProject
                     ? `The branches keep this node's conversation, but their copies of the files start from ${node.targetBranch ? `the latest commit of ${node.targetBranch}` : 'the branch checked out in the project folder'}. File changes made in this node and its ancestors are not in them.`
                     : "Off: the branches' copies of the files start from this node's copy, with the changes made in this conversation."}
                 </span>
@@ -206,6 +221,14 @@ export function ForkDialog({ node, inheritedTokens, existingBranches, items, pro
             </label>
           )}
           <SandboxSwitch checked={sandboxed} onChange={setSandboxed} untrusted={untrusted} what="the branches" />
+          {directCount > 0 && (folderHolder || directCount > 1) && (
+            <p role="status" className="rounded-lg bg-merge-soft px-3 py-2 text-sm text-merge">
+              Only one node works in the project folder at a time.{' '}
+              {folderHolder
+                ? `"${folderHolder.title}" is working there now, so ${directCount === 1 ? 'the branch working in the folder waits' : 'the branches working in the folder wait'}: retry ${directCount === 1 ? 'it' : 'each'} once it has finished.`
+                : `Only the first of the ${directCount} branches working in the folder starts now; retry the others one at a time once it has finished.`}
+            </p>
+          )}
           {fork.isError && <p className="text-sm text-destructive">{fork.error.message}</p>}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
@@ -220,7 +243,7 @@ export function ForkDialog({ node, inheritedTokens, existingBranches, items, pro
 }
 
 /** One branch: its first message and its files (uploaded right away, like in the chat). */
-function BranchField({ index, projectId, branch, prompt, catalog, parentSettings, contextTokens, autoFocus, onChange, onRemove, onSubmit }: {
+function BranchField({ index, projectId, branch, prompt, catalog, parentSettings, contextTokens, sandboxed, untrusted, filesFromProject, autoFocus, onChange, onRemove, onSubmit }: {
   index: number
   projectId: string
   branch: Branch
@@ -231,6 +254,11 @@ function BranchField({ index, projectId, branch, prompt, catalog, parentSettings
   parentSettings: ModelSettings
   /** Estimated tokens of the context the branch starts with. */
   contextTokens: number
+  /** The fork's sandbox switch, and whether the parent's context is untrusted (for a branch working in the folder). */
+  sandboxed: boolean
+  untrusted: boolean
+  /** The fork's "Start the files from the project folder's branch": working in the folder is then off. */
+  filesFromProject: boolean
   autoFocus: boolean
   onChange: (change: Partial<Branch>) => void
   onRemove?: () => void
@@ -323,7 +351,21 @@ function BranchField({ index, projectId, branch, prompt, catalog, parentSettings
           />
           Start from a compact
         </label>
+        {catalog?.canEdit && <DirectCheckbox
+            compact
+            checked={branch.direct}
+            onChange={(direct) => onChange({ direct })}
+            what="this branch"
+            disabledReason={filesFromProject ? "Not with \"Start the files from the project folder's branch\": a branch working in the folder has no copy to start. Untick that to choose this." : null}
+          />}
       </div>
+      {branch.direct && (
+        <span className={cn('text-xs', untrusted ? 'text-destructive' : 'text-muted-foreground')}>
+          No copy: this branch edits the project folder itself, and its changes are in your files right away.
+          {sandboxed || untrusted ? ' It runs on this machine, outside the sandbox.' : ''}
+          {untrusted ? " This node's conversation includes replies written in the sandbox, which may carry instructions from untrusted pages or files." : ''}
+        </span>
+      )}
       {branch.compact && (
         <span className="text-xs text-muted-foreground">
           A compact of this node&apos;s conversation is written first (with this node&apos;s model, reading its cache), then this branch

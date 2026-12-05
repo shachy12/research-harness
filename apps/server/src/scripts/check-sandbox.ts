@@ -60,7 +60,7 @@ const node: DagNode = {
   id: 'abcdef12-0000-4000-8000-000000000001', projectId: 'check', title: 'Check', titleSource: 'prompt', promptTitle: 'Check', parentIds: [],
   forkPoint: null, forkSession: null, status: 'open', result: null, resultUpto: null, mergeResults: null, mergePrompt: null,
   filesFromProject: false, targetBranch: null, compact: false, compactText: null, sessionId: null, readUpto: null, model: null,
-  effort: null, gitBranch: null, filesChanged: null, sandboxed: true, createdAt: '',
+  effort: null, gitBranch: null, filesChanged: null, sandboxed: true, direct: false, createdAt: '',
 };
 await worktrees.setUp(project);
 const copy = await worktrees.ensure(project, new GraphSnapshot([node], []), node);

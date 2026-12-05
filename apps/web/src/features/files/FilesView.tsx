@@ -165,7 +165,8 @@ export function FilesView({ node, version, live, linkedFile, onSelect }: {
   )
 }
 
-function sourceNote(source: 'copy' | 'branch' | 'start' | undefined): string {
+function sourceNote(source: 'copy' | 'branch' | 'start' | 'folder' | undefined): string {
+  if (source === 'folder') return 'Read-only view of the project folder: this node works there directly'
   if (source === 'branch') return 'Read-only. No reply yet: these are the files it was forked with; its own copy is made with its first reply.'
   if (source === 'start') return 'Read-only. No reply yet: these are the files it will start from; its own copy is made with its first reply.'
   return "Read-only view of this node's copy of the project"

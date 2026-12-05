@@ -10,14 +10,15 @@ import type { MergeState, NodeStatus, Role } from '@harness/shared'
  *   yours       the model replied (or nothing was asked yet): your turn
  *   failed      the last message is yours but no reply is running (it failed or was stopped early)
  *   limit       the same, while the Claude usage limit is reached (so that is most likely why)
+ *   folder-busy the same, for a node working in the project folder while another one works there
  *   forked      it was just forked (nothing added since): the work goes on in its branches, though
  *               it stays open to continue
  */
-export type Activity = 'merging' | 'stopped' | 'compacting' | 'compact-stopped' | 'working' | 'yours' | 'failed' | 'limit' | 'forked'
+export type Activity = 'merging' | 'stopped' | 'compacting' | 'compact-stopped' | 'working' | 'yours' | 'failed' | 'limit' | 'folder-busy' | 'forked'
 
 export function activityOf(
   status: NodeStatus, running: boolean, lastRole: Role | null, limitReached = false, forkedAtEnd = false, merge: MergeState | null = null,
-  compacting: MergeState | null = null,
+  compacting: MergeState | null = null, folderBusy = false,
 ): Activity | null {
   if (merge?.running) return 'merging'
   if (compacting?.running) return 'compacting'
@@ -27,5 +28,6 @@ export function activityOf(
   if (status !== 'open') return null
   if (forkedAtEnd) return 'forked'
   if (lastRole !== 'user') return 'yours'
+  if (folderBusy) return 'folder-busy'
   return limitReached ? 'limit' : 'failed'
 }

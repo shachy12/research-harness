@@ -1,4 +1,5 @@
-import type { Attachment, Message } from '@harness/shared';
+import { type Attachment, type Message, MANAGED_DIR } from '@harness/shared';
+import path from 'node:path';
 import { type Segment, formatResult, fullSegments, inheritedSegments } from './context.ts';
 import type { GraphReader } from './graph.ts';
 
@@ -127,6 +128,22 @@ export function editNote(edit: {
     lines.push(`Some changes overlap: ${edit.conflicts.join(', ')} ${edit.conflicts.length === 1 ? 'has' : 'have'} git conflict markers (<<<<<<<, =======, >>>>>>>). Resolve them in your copy first, keeping what each branch meant.`);
   }
   return `${lines.join('\n')}]`;
+}
+
+/**
+ * For the first reply of a node working in the project folder itself (`DagNode.direct`): it edits
+ * the user's own files, with no copy and nothing to apply.
+ */
+export function directNote(d: { dir: string; branch: string | null }): string {
+  const checkout = d.branch ? `the user's own checkout, on git branch ${d.branch}` : "the user's own checkout";
+  return `[You can edit files in this conversation, directly in the project folder ${d.dir} (${checkout}). ` +
+    'There is no separate copy: every change you make is in the user\'s files right away, and there is no review step before it lands, so change only what the task needs. ' +
+    'Make changes with Edit or Write and absolute paths. ' +
+    `You can also run shell commands with the Bash tool (e.g. to compile or run scripts) in the project folder (cd ${shellPath(d.dir)} first). ` +
+    `Never change anything under ${shellPath(path.join(d.dir, MANAGED_DIR))}: it is Harness's own data, including other branches' copies of the project. ` +
+    'Copies mentioned earlier in the conversation belong to other branches; their changes are in the project folder only if the user applied them. ' +
+    'Your changes are not committed for you. When you decide a change is worth keeping as a version of its own (a finished step, or the user asks), commit it with git, with a short message saying what changed; this is the user\'s branch, so keep commits deliberate. ' +
+    'Delete files that commands create (build outputs) when the user should not get them.]';
 }
 
 const HOST_COMMITS = 'When you decide a change is worth keeping as a version of its own (a finished step, or the user asks), commit it with git in your copy, with a short message saying what changed.';

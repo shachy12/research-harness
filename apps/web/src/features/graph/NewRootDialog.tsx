@@ -1,8 +1,9 @@
 import { useState } from 'react'
-import { useBranches, useNewRoot } from '@/api/queries'
+import { useBranches, useModels, useNewRoot } from '@/api/queries'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
+import { DirectCheckbox } from '@/features/direct/DirectCheckbox'
 import { BranchInput } from './BranchInput'
 
 /**
@@ -23,12 +24,15 @@ export function NewRootDialog({ projectId, onClose }: { projectId: string; onClo
   const from = (fromTyped ?? current ?? '').trim()
   const isNew = branch !== '' && branches.isSuccess && !existing.includes(branch)
   const fromMissing = isNew && from !== '' && !existing.includes(from)
-  const canCreate = branches.isSuccess && !newRoot.isPending && !fromMissing
+  // Works in the project folder itself (no copy): it uses whatever branch is checked out there.
+  const [direct, setDirect] = useState(false)
+  const canEdit = useModels().data?.canEdit ?? false
+  const canCreate = !newRoot.isPending && (direct || (branches.isSuccess && !fromMissing))
 
   const create = () => {
     if (!canCreate) return
     newRoot.mutate(
-      branch ? { branch, ...(isNew && from ? { from } : {}) } : {},
+      direct ? { direct: true } : branch ? { branch, direct: false, ...(isNew && from ? { from } : {}) } : { direct: false },
       { onSuccess: onClose },
     )
   }
@@ -51,7 +55,8 @@ export function NewRootDialog({ projectId, onClose }: { projectId: string; onClo
             create()
           }}
         >
-          <div className="grid gap-1.5">
+          {canEdit && <DirectCheckbox checked={direct} onChange={setDirect} what="the root" />}
+          {!direct && <div className="grid gap-1.5">
             <Label htmlFor="new-root-branch">Git branch</Label>
             <BranchInput
               id="new-root-branch"
@@ -72,8 +77,8 @@ export function NewRootDialog({ projectId, onClose }: { projectId: string; onClo
                       ? `"${branch}" doesn't exist yet: it is created now.`
                       : `An existing branch${branch === current ? ' (checked out in the project folder)' : ''}.`}
             </span>
-          </div>
-          {isNew && (
+          </div>}
+          {!direct && isNew && (
             <div className="grid gap-1.5">
               <Label htmlFor="new-root-from">Create it from</Label>
               <BranchInput
@@ -91,7 +96,7 @@ export function NewRootDialog({ projectId, onClose }: { projectId: string; onClo
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
             <Button type="submit" disabled={!canCreate}>
-              {newRoot.isPending ? 'Creating…' : isNew ? 'Create branch and root' : 'Create root'}
+              {newRoot.isPending ? 'Creating…' : isNew && !direct ? 'Create branch and root' : 'Create root'}
             </Button>
           </DialogFooter>
         </form>

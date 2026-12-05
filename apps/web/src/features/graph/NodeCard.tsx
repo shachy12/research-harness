@@ -1,7 +1,7 @@
 import type { NodeSummary } from '@harness/shared'
 import { Handle, type Node, type NodeProps, Position } from '@xyflow/react'
 import { FilePenIcon, FoldVerticalIcon, PencilIcon, Trash2Icon, UnfoldVerticalIcon } from 'lucide-react'
-import { BranchChip, MergeChip, StatusChip } from '@/components/StatusChip'
+import { BranchChip, DirectChip, MergeChip, StatusChip } from '@/components/StatusChip'
 import { formatElapsed } from '@harness/shared'
 import { useDrafts } from '@/features/chat/drafts'
 import { SandboxMark } from '@/features/sandbox/SandboxToggle'
@@ -65,9 +65,10 @@ export function NodeCard({ data }: NodeProps<CardNode>) {
       >
         <Handle type="target" position={Position.Top} isConnectable={false} className={hiddenHandle} />
         <div className="flex items-center gap-1.5">
-          <StatusChip status={n.status} activity={activityOf(n.status, n.running, n.lastRole, limitReached, n.forkedAtEnd, n.merge, n.compacting)} elapsed={elapsed} />
+          <StatusChip status={n.status} activity={activityOf(n.status, n.running, n.lastRole, limitReached, n.forkedAtEnd, n.merge, n.compacting, n.folderBusy !== null)} elapsed={elapsed} />
           {n.parentIds.length > 1 && <MergeChip />}
-          {n.parentIds.length === 0 && n.targetBranch && <BranchChip branch={n.targetBranch} />}
+          {n.parentIds.length === 0 && n.targetBranch && !n.direct && <BranchChip branch={n.targetBranch} />}
+          {n.direct && <DirectChip />}
           {n.unread > 0 && (
             <span className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] leading-none font-semibold text-primary-foreground">
               {n.unread} new

@@ -75,9 +75,10 @@ export interface NodeWorktree {
  * Each node that runs (with a provider that can edit) gets its own branch `harness/<id>` and a
  * worktree at `<folder>/.harness/work/<id>/`, started from where its parent's files were (a merge
  * node: its branches merged together; the root: the user's current commit). The model edits only
- * there. Its changes are committed after every reply, so a forked node's files are fixed like its
- * conversation, and children start from them. The user sees the diff and applies it to their own
- * branch with a separate step.
+ * there. Nothing is committed for it: forks and merges start from its files as they are on disk
+ * (`onDisk`), and the user sees the diff and applies it to their own branch with a separate step
+ * (which commits). A node working in the project folder itself (`DagNode.direct`) has no copy:
+ * its files are the project folder's (`folderOnDisk`).
  *
  * The project folder stays the model's working folder (Claude Code sessions belong to a folder),
  * so the model reads the project there and edits its copy under `.harness/work/`.
@@ -248,13 +249,19 @@ export class Worktrees {
    * move), so the branches get the files as they were at the fork even if the parent edits on
    * before they first run. (A branch's worktree is still made at its first run, by `ensure`.)
    */
-  fork(project: Project, parentId: string, childIds: string[]): Promise<void> {
+  fork(project: Project, parentId: string, childIds: string[], { fromFolder = false } = {}): Promise<void> {
     const folder = this.workspaces.folderOf(project);
     return this.queue.run(folder, async () => {
       const repo = await this.findRepo(folder);
-      const from = Worktrees.branchOf(parentId);
-      if (!repo || !(await this.branchExists(repo.top, from))) return;
-      const start = await this.onDisk(repo.top, this.worktreeOf(project, parentId), from);
+      if (!repo) return;
+      // `fromFolder`: the parent works in the project folder itself, so its files are the folder's.
+      let start: string;
+      if (fromFolder) start = await this.folderOnDisk(repo.top);
+      else {
+        const from = Worktrees.branchOf(parentId);
+        if (!(await this.branchExists(repo.top, from))) return;
+        start = await this.onDisk(repo.top, this.worktreeOf(project, parentId), from);
+      }
       for (const id of childIds) {
         const branch = Worktrees.branchOf(id);
         if (!(await this.branchExists(repo.top, branch))) await git(repo.top, ['branch', branch, start]);
@@ -273,9 +280,14 @@ export class Worktrees {
       if (!source) return { source: 'start', folder: null, files: [], inRepo: '', truncated: false };
       let files: string[];
       if (source.dir !== null) {
-        const copy = await this.copyGit(source.repo.top, this.worktreeOf(project, node.id));
-        if (!copy) return { source: 'start', folder: null, files: [], inRepo: '', truncated: false };
-        const listed = await copy.git(['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: source.dir });
+        const args = ['ls-files', '-z', '--cached', '--others', '--exclude-standard'];
+        let listed: string;
+        if (source.kind === 'folder') listed = await git(source.dir, args);
+        else {
+          const copy = await this.copyGit(source.repo.top, this.worktreeOf(project, node.id));
+          if (!copy) return { source: 'start', folder: null, files: [], inRepo: '', truncated: false };
+          listed = await copy.git(args, { cwd: source.dir });
+        }
         // Tracked files deleted in the copy are still in git's index: list only what is there.
         files = [...new Set(listed.split('\0').filter(Boolean))].filter((f) => existsSync(path.join(source.dir!, f)));
       } else {
@@ -324,12 +336,13 @@ export class Worktrees {
 
   /** Where the node's files are read from: its copy's project folder, or else a commit (see `files`). */
   private async sourceOf(project: Project, graph: GraphReader, node: DagNode): Promise<
-    | { kind: 'copy'; repo: RepoInfo; dir: string; ref: null }
+    | { kind: 'copy' | 'folder'; repo: RepoInfo; dir: string; ref: null }
     | { kind: 'branch' | 'start'; repo: RepoInfo; dir: null; ref: string }
     | null
   > {
     const repo = await this.findRepo(this.workspaces.folderOf(project));
     if (!repo) return null;
+    if (node.direct) return { kind: 'folder', repo, dir: path.resolve(this.workspaces.folderOf(project)), ref: null };
     const worktree = this.worktreeOf(project, node.id);
     if (existsSync(path.join(worktree, '.git'))) return { kind: 'copy', repo, dir: path.join(worktree, repo.rel), ref: null };
     const branch = Worktrees.branchOf(node.id);
@@ -348,26 +361,25 @@ export class Worktrees {
     if (!existsSync(path.join(worktree, '.git'))) return branch;
     const copy = await this.copyGit(top, worktree);
     if (!copy) return branch;
-    const dir = mkdtempSync(path.join(tmpdir(), 'harness-index-'));
-    try {
-      const env = { GIT_INDEX_FILE: path.join(dir, 'index') };
-      // Start from a copy of the copy's index: its file times let `git add` skip unchanged files.
-      // The copy keeps the index's own times: git re-reads a file whose time isn't older than the
-      // index's, which is how it sees a same-size edit made right after a checkout (in the same
-      // clock tick on Linux). A fresh time on the copy made git trust the stale entry and miss it.
-      const index = path.join(copy.admin, 'index');
-      if (existsSync(index)) {
-        copyFileSync(index, env.GIT_INDEX_FILE);
-        const { atime, mtime } = statSync(index);
-        utimesSync(env.GIT_INDEX_FILE, atime, mtime);
-      } else await copy.git(['read-tree', branch], { env });
-      await copy.git(['add', '-A'], { env });
-      const tree = (await copy.git(['write-tree'], { env })).trim();
-      if (tree === (await copy.git(['rev-parse', `${branch}^{tree}`])).trim()) return branch;
-      return (await copy.git([...copy.commitArgs, 'commit-tree', tree, '-p', branch, '-m', 'Uncommitted changes'])).trim();
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    return snapshotOnDisk(copy.git, path.join(copy.admin, 'index'), branch, copy.commitArgs);
+  }
+
+  /**
+   * The project folder's repository as it is on disk (uncommitted changes included), as a commit on
+   * top of the user's current commit, on no branch (that commit itself when nothing is
+   * uncommitted). For nodes working in the project folder itself; the user's own index, HEAD and
+   * branch stay untouched.
+   */
+  private async folderOnDisk(top: string): Promise<string> {
+    const head = await this.userCommit(top);
+    const index = path.resolve(top, (await git(top, ['rev-parse', '--git-path', 'index'])).trim());
+    return snapshotOnDisk((args, o = {}) => git(top, args, o.input, o.env), index, head, await commitArgs(top));
+  }
+
+  /** The branch checked out in the project folder (null: a detached HEAD, or no repository yet). */
+  async checkedOut(project: Project): Promise<string | null> {
+    const repo = await this.findRepo(this.workspaces.folderOf(project));
+    return repo ? this.targetName(repo.top, null) : null;
   }
 
   private async commitCopy(folder: string, worktree: string, message: string): Promise<boolean> {
@@ -639,6 +651,7 @@ export class Worktrees {
    */
   private async startRef(top: string, project: Project, graph: GraphReader, nodeId: string): Promise<string | null> {
     for (let id: string | undefined = nodeId; id; id = graph.node(id).parentIds[0]) {
+      if (graph.node(id).direct) return this.folderOnDisk(top);
       const branch = Worktrees.branchOf(id);
       if (await this.branchExists(top, branch)) {
         const ref = await this.onDisk(top, this.worktreeOf(project, id), branch);
@@ -811,4 +824,36 @@ export function parseNumstat(numstat: string, nameStatus: string): FileChange[] 
   }
 
   return statuses.map((s) => ({ ...s, ...(counts.get(s.path) ?? { additions: null, deletions: null }) }));
+}
+
+/**
+ * A working tree as it is on disk, as a commit on top of `base` (on no branch); `base` itself when
+ * nothing differs. Built with a temporary index started from a copy of `index`, so the real index,
+ * HEAD and branch stay untouched (a model or the user may be using git there meanwhile).
+ */
+async function snapshotOnDisk(
+  run: (args: string[], options?: { input?: string; env?: Record<string, string> }) => Promise<string>,
+  index: string,
+  base: string,
+  commit: string[],
+): Promise<string> {
+  const dir = mkdtempSync(path.join(tmpdir(), 'harness-index-'));
+  try {
+    const env = { GIT_INDEX_FILE: path.join(dir, 'index') };
+    // Start from a copy of the index: its file times let `git add` skip unchanged files. The copy
+    // keeps the index's own times: git re-reads a file whose time isn't older than the index's,
+    // which is how it sees a same-size edit made right after a checkout (in the same clock tick on
+    // Linux). A fresh time on the copy made git trust the stale entry and miss it.
+    if (existsSync(index)) {
+      copyFileSync(index, env.GIT_INDEX_FILE);
+      const { atime, mtime } = statSync(index);
+      utimesSync(env.GIT_INDEX_FILE, atime, mtime);
+    } else await run(['read-tree', base], { env });
+    await run(['add', '-A'], { env });
+    const tree = (await run(['write-tree'], { env })).trim();
+    if (tree === (await run(['rev-parse', `${base}^{tree}`])).trim()) return base;
+    return (await run([...commit, 'commit-tree', tree, '-p', base, '-m', 'Uncommitted changes'])).trim();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }

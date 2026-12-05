@@ -1459,5 +1459,119 @@ describe('API', () => {
       expect((await detail(rootId)).node.gitBranch).toBeNull();
       expect((await call('GET', `/nodes/${rootId}/changes`)).data).toBeNull();
     });
+
+    describe('nodes working in the project folder', () => {
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: projectFolder(), encoding: 'utf8' }).trim();
+      const newDirectRoot = async () => {
+        const { status, data } = await call<DagNode>('POST', '/projects/default/roots', { direct: true });
+        expect(status).toBe(201);
+        return data;
+      };
+
+      it('edits the project folder itself, with no copy, branch or sandbox', async () => {
+        llm.canEdit = true;
+        const root = await newDirectRoot();
+        expect(root).toMatchObject({ direct: true, sandboxed: false });
+        expect((await call('POST', '/projects/default/roots', { direct: true, branch: 'x' })).status).toBe(400);
+        expect((await call('PUT', `/nodes/${root.id}/sandbox`, { sandboxed: true })).status).toBe(400);
+
+        await chat(root.id, 'Start [write notes.md]');
+        await idle(root.id);
+        const ctx = llm.contexts.at(-1)!;
+        expect(path.resolve(ctx.edit!.dir)).toBe(path.resolve(projectFolder()));
+        expect(ctx.sandbox).toBeNull();
+        expect(ctx.message).toContain('directly in the project folder');
+        expect(readFileSync(path.join(projectFolder(), 'notes.md'), 'utf8')).toContain('notes.md from');
+        expect(git('status', '--porcelain')).toContain('notes.md'); // nothing committed for it
+
+        const node = (await detail(root.id)).node;
+        expect(node).toMatchObject({ gitBranch: null, filesChanged: null });
+        expect((await call('GET', `/nodes/${root.id}/changes`)).data).toBeNull();
+        const files = (await call<NodeFiles>('GET', `/nodes/${root.id}/files`)).data;
+        expect(files).toMatchObject({ source: 'folder', folder: path.resolve(projectFolder()) });
+        expect(files.files).toContain('notes.md');
+        expect(files.files.some((f) => f.startsWith(MANAGED_DIR))).toBe(false);
+
+        await chat(root.id, 'More');
+        await idle(root.id);
+        expect(llm.contexts.at(-1)!.message).toBe('More'); // told once
+      });
+
+      it('lets only one of them reply at a time', async () => {
+        llm.canEdit = true;
+        await chat(rootId, 'Start [write r.md]'); // a node with its own copy, to apply
+        await idle(rootId);
+        const a = await newDirectRoot();
+        const b = await newDirectRoot();
+
+        const pending = chat(a.id, 'Work slowly: slow');
+        await untilRunning(a.id);
+        const refused = await call<{ error: string }>('POST', `/nodes/${b.id}/messages`, { content: 'Me too' });
+        expect(refused.status).toBe(409);
+        expect(refused.data.error).toContain('is working in the project folder');
+        expect(repo.listMessages(b.id)).toHaveLength(0); // the message wasn't saved
+        expect((await detail(b.id)).folderBusy).toEqual({ id: a.id, title: a.title });
+        expect((await detail(a.id)).folderBusy).toBeNull();
+        expect((await detail(rootId)).folderBusy).toBeNull(); // nodes with copies don't wait
+        const cards = (await call<GraphResponse>('GET', '/projects/default/graph')).data.nodes;
+        expect(cards.find((n) => n.id === b.id)!.folderBusy).toEqual({ id: a.id, title: a.title });
+        // Apply could merge into the folder it is editing.
+        expect((await call('POST', `/nodes/${rootId}/apply`)).status).toBe(409);
+        // A node with its own copy replies meanwhile.
+        await chat(rootId, 'Copy work');
+
+        llm.release();
+        await pending;
+        await idle(a.id);
+        expect((await detail(b.id)).folderBusy).toBeNull();
+        await chat(b.id, 'Me too');
+        await idle(b.id);
+        expect(repo.listMessages(b.id).map((m) => m.role)).toEqual(['user', 'assistant']);
+      });
+
+      it('forks: only the first branch working in the folder starts; the others wait for Retry', async () => {
+        llm.canEdit = true;
+        await chat(rootId, 'Start');
+        await idle(rootId);
+        // No copy, so its files can't start from the project's branch: the two options exclude each other.
+        const both = await call('POST', `/nodes/${rootId}/fork`, { filesFromProject: true, branches: [{ prompt: 'X', direct: true }, { prompt: 'Y' }] });
+        expect(both.status).toBe(400);
+        expect(repo.listNodes('default')).toHaveLength(1); // nothing created
+        const { data: kids } = await call<DagNode[]>('POST', `/nodes/${rootId}/fork`, {
+          branches: [{ prompt: 'One: slow', direct: true }, { prompt: 'Two', direct: true }, { prompt: 'Copy' }],
+        });
+        expect(kids.map((k) => k.direct)).toEqual([true, true, false]);
+        await untilRunning(kids[0].id);
+        await idle(kids[2].id);
+        const second = await detail(kids[1].id);
+        expect(second.running).toBe(false);
+        expect(second.messages.map((m) => m.content)).toEqual(['Two']); // saved, unanswered
+        expect(second.folderBusy?.id).toBe(kids[0].id);
+        expect((await call('POST', `/nodes/${kids[1].id}/retry`)).status).toBe(409);
+
+        llm.release();
+        await idle(kids[0].id);
+        expect((await call('POST', `/nodes/${kids[1].id}/retry`)).status).toBe(200);
+        await idle(kids[1].id);
+        expect(repo.listMessages(kids[1].id).map((m) => m.role)).toEqual(['user', 'assistant']);
+        expect(path.resolve(llm.contexts.at(-1)!.edit!.dir)).toBe(path.resolve(projectFolder()));
+      });
+
+      it('branches with copies start from the project folder as it is on disk', async () => {
+        llm.canEdit = true;
+        const root = await newDirectRoot();
+        await chat(root.id, 'Start [write notes.md]');
+        await idle(root.id);
+        const head = git('rev-parse', 'HEAD');
+
+        const { data: [kid] } = await call<DagNode[]>('POST', `/nodes/${root.id}/fork`, { branches: [{ prompt: 'Go on' }] });
+        await idle(kid.id);
+        const dir = llm.contexts.at(-1)!.edit!.dir;
+        expect(dir).toContain(path.join(MANAGED_DIR, 'work'));
+        expect(readFileSync(path.join(dir, 'notes.md'), 'utf8')).toContain('notes.md from'); // uncommitted, still taken
+        expect(git('rev-parse', 'HEAD')).toBe(head); // the user's branch didn't move
+        expect(git('status', '--porcelain')).toContain('notes.md');
+      });
+    });
   });
 });
