@@ -1,4 +1,4 @@
-import { type Dirent, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { type Dirent, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { type DagNode, type FileChange, type FolderGit, type GitBranches, MANAGED_DIR, type MergePreview, type NodeChanges, type NodeFiles, type Project } from '@harness/shared';
@@ -352,9 +352,15 @@ export class Worktrees {
     try {
       const env = { GIT_INDEX_FILE: path.join(dir, 'index') };
       // Start from a copy of the copy's index: its file times let `git add` skip unchanged files.
+      // The copy keeps the index's own times: git re-reads a file whose time isn't older than the
+      // index's, which is how it sees a same-size edit made right after a checkout (in the same
+      // clock tick on Linux). A fresh time on the copy made git trust the stale entry and miss it.
       const index = path.join(copy.admin, 'index');
-      if (existsSync(index)) copyFileSync(index, env.GIT_INDEX_FILE);
-      else await copy.git(['read-tree', branch], { env });
+      if (existsSync(index)) {
+        copyFileSync(index, env.GIT_INDEX_FILE);
+        const { atime, mtime } = statSync(index);
+        utimesSync(env.GIT_INDEX_FILE, atime, mtime);
+      } else await copy.git(['read-tree', branch], { env });
       await copy.git(['add', '-A'], { env });
       const tree = (await copy.git(['write-tree'], { env })).trim();
       if (tree === (await copy.git(['rev-parse', `${branch}^{tree}`])).trim()) return branch;
