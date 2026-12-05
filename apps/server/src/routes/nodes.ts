@@ -204,7 +204,7 @@ export function nodeRoutes({ repo, llm, runs, workspaces, worktrees, checkModel,
 
     // Delete a node: it is hidden with its messages kept (`restore` undoes it). Its children become
     // roots (they keep their own conversations and sessions; the graph no longer links them). Its
-    // git branch and its folder (worktree) stay; the folder is committed, so nothing in it is lost.
+    // git branch and its folder (worktree) stay as they are, uncommitted changes included.
     .delete('/:nodeId', (c) => {
       const node = requireNode(c.req.param('nodeId'));
       const graph = repo.snapshot(node.projectId);
@@ -213,11 +213,6 @@ export function nodeRoutes({ repo, llm, runs, workspaces, worktrees, checkModel,
       runs.stop(node.id);
       llm.release?.(node.id);
       const orphans = repo.deleteNode(node.id);
-      if (node.gitBranch) {
-        worktrees
-          .commit(repo.getProject(node.projectId)!, node.id, `${node.title}: state when deleted`)
-          .catch((err: unknown) => console.error(`[git] commit ${node.id}:`, err));
-      }
       return c.json({ ok: true, orphans });
     })
 
@@ -291,7 +286,7 @@ export function nodeRoutes({ repo, llm, runs, workspaces, worktrees, checkModel,
       if (parent.gitBranch && !filesFromProject) {
         // Queued before the children's copies are made: they start from the parent's files as they are now.
         worktrees
-          .fork(project, parent.id, children.map((child) => child.id), `${parent.title}: forked`)
+          .fork(project, parent.id, children.map((child) => child.id))
           .catch((err: unknown) => console.error(`[git] fork ${parent.id}:`, err));
       }
       children.forEach((child, i) => {
@@ -378,7 +373,6 @@ export function nodeRoutes({ repo, llm, runs, workspaces, worktrees, checkModel,
       if (!node.gitBranch) throw new HttpError(400, 'This node has no file changes.');
       if (runs.isRunning(node.id)) throw conflict('Wait for the current reply to finish.');
       const project = repo.getProject(node.projectId)!;
-      await worktrees.commit(project, node.id, `${node.title}: state when applied`);
       const result = await worktrees.apply(project, node.id, node.title, node.targetBranch);
       if (!result.ok) throw new HttpError(409, result.error);
       repo.setGitInfo(node.id, node.gitBranch, await worktrees.countChanges(project, node.id, node.targetBranch));

@@ -1277,6 +1277,9 @@ describe('API', () => {
       expect(llm.contexts.at(-1)!.message).toContain('Your own copy of the project is at');
       expect(llm.contexts.at(-1)!.edit!.dir).toContain(path.join(MANAGED_DIR, 'work'));
       expect(existsSync(path.join(projectFolder(), 'notes.md'))).toBe(false);
+      // The reply committed nothing: the branch is still where it started, the change is on disk.
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: projectFolder(), encoding: 'utf8' }).trim();
+      expect(git('rev-parse', root.gitBranch!)).toBe(git('rev-parse', 'HEAD'));
 
       await chat(rootId, 'More');
       await idle(rootId);
@@ -1422,15 +1425,17 @@ describe('API', () => {
       await idle(kid.id);
       const kidCopy = llm.contexts.at(-1)!.edit!.dir;
 
-      // Deleting keeps the folder (and saves what is in it).
+      // Deleting keeps the folder as it is, uncommitted files included.
       writeFileSync(path.join(kidCopy, 'unsaved.md'), 'typed in VS Code\n');
       expect((await call('DELETE', `/nodes/${kid.id}`)).status).toBe(200);
-      await new Promise((r) => setTimeout(r, 500)); // the commit runs in the background
       expect(readFileSync(path.join(kidCopy, 'unsaved.md'), 'utf8')).toBe('typed in VS Code\n');
       expect((await call('POST', `/nodes/${kid.id}/restore`)).status).toBe(200);
       expect((await call<NodeFiles>('GET', `/nodes/${kid.id}/files`)).data.files).toEqual(expect.arrayContaining(['kid.md', 'unsaved.md']));
 
-      // A folder removed by an earlier version comes back from the branch when the files are opened.
+      // A folder removed by an earlier version (which committed it first) comes back from the branch
+      // when the files are opened.
+      execFileSync('git', ['add', '-A'], { cwd: copy });
+      execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'earlier version'], { cwd: copy });
       execFileSync('git', ['worktree', 'remove', '--force', copy], { cwd: projectFolder() });
       expect(existsSync(copy)).toBe(false);
       const files = (await call<NodeFiles>('GET', `/nodes/${rootId}/files`)).data;

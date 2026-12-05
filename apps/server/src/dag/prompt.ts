@@ -103,6 +103,8 @@ export function editNote(edit: {
   conflicts: string[];
   /** The copy started from the project's checked-out branch (this name), not the conversation's files. */
   fromProject?: string | null;
+  /** The reply runs in the sandbox, where the repository is read-only: git can't commit there. */
+  sandboxed?: boolean;
 }): string {
   const holds = edit.fromProject
     ? `it holds the project files as they are on the project's branch ${edit.fromProject}, not as the conversation above left them: file changes made earlier in this conversation are not in it. `
@@ -113,7 +115,9 @@ export function editNote(edit: {
       'The project folder itself and other copies are read-only for you; copies mentioned earlier in the conversation belong to other branches. ' +
       `You can also run shell commands with the Bash tool (e.g. to compile or run scripts): run them inside your copy (cd ${shellPath(edit.dir)} first) and never change files outside it. ` +
       'Files that commands create there (build outputs too) count as your changes, so delete the ones the user should not get. ' +
-      'Your changes are saved after each reply; the user reviews them and applies them to the project.',
+      'Your changes are not committed for you. ' + (edit.sandboxed ? SANDBOX_COMMITS : HOST_COMMITS) +
+      ' Uncommitted changes still count: the user sees them, and branches forked from here start from them. ' +
+      'The user reviews your changes and applies them to the project, which commits whatever is left.',
   ];
   const changed = edit.merged.filter((m) => m.files.length > 0);
   if (changed.length > 0) {
@@ -124,6 +128,9 @@ export function editNote(edit: {
   }
   return `${lines.join('\n')}]`;
 }
+
+const HOST_COMMITS = 'When you decide a change is worth keeping as a version of its own (a finished step, or the user asks), commit it with git in your copy, with a short message saying what changed.';
+const SANDBOX_COMMITS = "In the sandbox git can read the repository but not commit (it is read-only there), so don't try; outside the sandbox you could.";
 
 /** The first words of the note when a reply moves into the sandbox (the user's wording). */
 export const INTO_SANDBOX = 'You are now running inside docker container.';
@@ -136,7 +143,7 @@ export const OUT_OF_SANDBOX = 'You are now running without sandbox.';
  * things are there, and how the user's paths in the conversation map.
  */
 export function sandboxNote(s: { hostWorkDir: string; workDir: string; editDir: string | null }): string {
-  const copy = s.editDir ? `, and your own copy at ${s.editDir}, the only place where you can change files` : '';
+  const copy = s.editDir ? `, and your own copy at ${s.editDir}, the only place where you can change files (git can read the repository here but not commit)` : '';
   const mapping = s.hostWorkDir === s.workDir
     ? ''
     : ` Paths of the user's machine earlier in this conversation map to it: ${s.hostWorkDir} is ${s.workDir} here (with forward slashes).`;
@@ -148,7 +155,7 @@ export function sandboxNote(s: { hostWorkDir: string; workDir: string; editDir: 
 
 /** In front of the first message whose reply runs outside the sandbox after it was switched off. */
 export function hostNote(s: { hostWorkDir: string; workDir: string; editDir: string | null }): string {
-  const copy = s.editDir ? ` Your copy is at ${s.editDir}; make every change there.` : '';
+  const copy = s.editDir ? ` Your copy is at ${s.editDir}; make every change there. You can commit there with git again when you decide a change is worth keeping as a version.` : '';
   return `[${OUT_OF_SANDBOX} This reply runs on the user's machine again, outside the sandbox: the project folder is ${s.hostWorkDir} (it was ${s.workDir} in the sandbox).${copy} Asking other nodes and proposing branches work again.]`;
 }
 

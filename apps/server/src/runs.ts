@@ -639,7 +639,7 @@ export class RunManager {
     if (!sandbox && wasSandboxed) notes.push(hostNote({ hostWorkDir: ctx.workDir, workDir: containerPath(ctx.workDir), editDir: copy?.editDir ?? null }));
     const firstReply = !graph.messages(node.id).some((m) => m.role === 'assistant');
     if (copy && (copy.created || firstReply)) {
-      notes.push(editNote({ dir: local(copy.editDir), branch: copy.branch, merged: copy.merged, conflicts: copy.conflicts, fromProject: copy.fromProject }));
+      notes.push(editNote({ dir: local(copy.editDir), branch: copy.branch, merged: copy.merged, conflicts: copy.conflicts, fromProject: copy.fromProject, sandboxed: sandbox != null }));
     }
     const attachments = pending.attachments.map((a) => ({ ...a, path: local(a.path) }));
     const message = [...notes, withAttachments(pending.content, attachments)].join('\n\n');
@@ -657,14 +657,16 @@ export class RunManager {
     }
   }
 
-  /** Save what the model changed in the node's copy as a commit, and the count for the graph card. */
-  private async commitEdits(nodeId: string, userMessage: string): Promise<void> {
+  /**
+   * Count the files the node's copy changes, for the graph card. Nothing is committed here: the
+   * copy is committed when the user applies it, or by the model itself (forks and merges start
+   * from the files on disk).
+   */
+  private async countEdits(nodeId: string): Promise<void> {
     const node = this.repo.getNode(nodeId);
     if (!node?.gitBranch) return;
     const project = this.repo.getProject(node.projectId)!;
     try {
-      const summary = userMessage.split('\n')[0].slice(0, 72);
-      await this.worktrees.commit(project, nodeId, `${node.title}: ${summary}`);
       this.repo.setGitInfo(nodeId, node.gitBranch, await this.worktrees.countChanges(project, nodeId, node.targetBranch));
     } catch (err) {
       console.error(`[git] node ${nodeId}:`, err);
@@ -724,8 +726,7 @@ export class RunManager {
     // What a sandboxed model left in its copy that could run code outside (its git link rewritten,
     // nested repositories) is undone before anything on this machine touches the copy.
     if (ctx.edit && ctx.sandbox) await this.scrubCopy(run.nodeId);
-    // Commit file changes before the run counts as finished, so a fork right after starts from them.
-    if (ctx.edit) await this.commitEdits(run.nodeId, pending.content);
+    if (ctx.edit) await this.countEdits(run.nodeId);
 
     // Save the reply, or whatever arrived before a failure or Stop (also on a node deleted
     // mid-reply, so restoring it brings the reply back; not if the node is gone, e.g. the project

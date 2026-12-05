@@ -168,12 +168,11 @@ export class Worktrees {
         return result(true, [], [], name || commit.slice(0, 10));
       }
 
-      // The merged nodes' copies may hold changes the user made there (in VS Code) since their last reply.
-      if (node.parentIds.length > 1) {
-        for (const id of node.parentIds) await this.commitCopy(folder, this.worktreeOf(project, id), 'Saved before a merge');
-      }
+      // Each start is that node's files as they are on disk, uncommitted changes included (the
+      // model's and the user's in VS Code), without committing them to its branch.
       // Named like the merged results in the prompt (by the title they were created with).
-      const starts = node.parentIds.map((id) => ({ title: graph.node(id).promptTitle, ref: this.startOf(graph, id) }));
+      const starts = [];
+      for (const id of node.parentIds) starts.push({ title: graph.node(id).promptTitle, ref: await this.startRef(repo.top, project, graph, id) });
       // A root (or a line with no branch yet) starts from its target branch's tip as it is now, so
       // whatever was applied to that branch before is in it.
       const first = starts.find((s) => s.ref)?.ref ?? (await this.targetCommit(repo.top, node.targetBranch));
@@ -203,7 +202,10 @@ export class Worktrees {
     });
   }
 
-  /** Commit whatever the model changed in the node's worktree. Returns whether anything was committed. */
+  /**
+   * Commit whatever is uncommitted in the node's worktree. Returns whether anything was committed.
+   * Only Apply does this (and the model itself, with git): replies, forks and merges don't commit.
+   */
   commit(project: Project, nodeId: string, message: string): Promise<boolean> {
     const folder = this.workspaces.folderOf(project);
     return this.queue.run(folder, () => this.commitCopy(folder, this.worktreeOf(project, nodeId), message));
@@ -241,20 +243,21 @@ export class Worktrees {
   }
 
   /**
-   * A node was forked and goes on: commit its copy and start each branch's git branch where it is
-   * now, so the branches get the files as they were at the fork even if the parent edits on
+   * A node was forked and goes on: start each branch's git branch at the parent's files as they
+   * are on disk now (uncommitted changes included, see `onDisk`; the parent's own branch doesn't
+   * move), so the branches get the files as they were at the fork even if the parent edits on
    * before they first run. (A branch's worktree is still made at its first run, by `ensure`.)
    */
-  fork(project: Project, parentId: string, childIds: string[], message: string): Promise<void> {
+  fork(project: Project, parentId: string, childIds: string[]): Promise<void> {
     const folder = this.workspaces.folderOf(project);
     return this.queue.run(folder, async () => {
-      await this.commitCopy(folder, this.worktreeOf(project, parentId), message);
       const repo = await this.findRepo(folder);
       const from = Worktrees.branchOf(parentId);
       if (!repo || !(await this.branchExists(repo.top, from))) return;
+      const start = await this.onDisk(repo.top, this.worktreeOf(project, parentId), from);
       for (const id of childIds) {
         const branch = Worktrees.branchOf(id);
-        if (!(await this.branchExists(repo.top, branch))) await git(repo.top, ['branch', branch, from]);
+        if (!(await this.branchExists(repo.top, branch))) await git(repo.top, ['branch', branch, start]);
       }
     });
   }
@@ -331,8 +334,8 @@ export class Worktrees {
     if (existsSync(path.join(worktree, '.git'))) return { kind: 'copy', repo, dir: path.join(worktree, repo.rel), ref: null };
     const branch = Worktrees.branchOf(node.id);
     if (await this.branchExists(repo.top, branch)) return { kind: 'branch', repo, dir: null, ref: `refs/heads/${branch}` };
-    const start = node.filesFromProject ? null : this.startOf(graph, node.id);
-    return { kind: 'start', repo, dir: null, ref: start ? `refs/heads/${start}` : await this.targetCommit(repo.top, node.targetBranch) };
+    const start = node.filesFromProject ? null : await this.startRef(repo.top, project, graph, node.id);
+    return { kind: 'start', repo, dir: null, ref: start ?? (await this.targetCommit(repo.top, node.targetBranch)) };
   }
 
   /**
@@ -481,7 +484,8 @@ export class Worktrees {
    * current branch). Where that branch is checked out (the project folder, or another worktree of
    * the user's) the merge runs there; on conflicts it aborts, so the folder is left as it was. A
    * branch that isn't checked out anywhere gets the merge commit directly (`git merge-tree`), so
-   * no folder changes. Refuses on a detached HEAD.
+   * no folder changes. Refuses on a detached HEAD. First commits what is uncommitted in the node's
+   * copy: Apply is where a copy gets committed (besides the model's own commits).
    */
   apply(project: Project, nodeId: string, title: string, targetBranch: string | null = null): Promise<ApplyOutcome> {
     const folder = this.workspaces.folderOf(project);
@@ -489,6 +493,7 @@ export class Worktrees {
     return this.queue.run(folder, async () => {
       const repo = await this.requireRepo(folder);
       if (!(await this.branchExists(repo.top, branch))) return { ok: false, error: 'This node has no file changes.', conflicts: [] };
+      await this.commitCopy(folder, this.worktreeOf(project, nodeId), `${title}: state when applied`);
       const message = `Apply Harness branch "${title}" (${branch})`;
       if (targetBranch === null) {
         const head = (await runGit(repo.top, ['symbolic-ref', '--quiet', '--short', 'HEAD'])).stdout.trim();
@@ -593,9 +598,11 @@ export class Worktrees {
     const folder = this.workspaces.folderOf(project);
     return this.queue.run(folder, async () => {
       const repo = await this.findRepo(folder);
-      const starts = parentIds.map((id) => ({ nodeId: id, title: graph.node(id).title, ref: this.startOf(graph, id) }));
+      if (!repo) return { branches: [], conflicts: [] };
+      const starts = [];
+      for (const id of parentIds) starts.push({ nodeId: id, title: graph.node(id).title, ref: await this.startRef(repo.top, project, graph, id) });
       const refs = [...new Set(starts.flatMap((s) => (s.ref ? [s.ref] : [])))];
-      if (!repo || refs.length === 0) return { branches: [], conflicts: [] };
+      if (refs.length === 0) return { branches: [], conflicts: [] };
       const base = refs.length > 1 ? (await git(repo.top, ['merge-base', '--octopus', ...refs])).trim() : refs[0];
       const branches = [];
       for (const s of starts) {
@@ -619,15 +626,19 @@ export class Worktrees {
   // ---- helpers ----
 
   /**
-   * Where to start a node's branch from: the nearest node up the first-parent line that has a
-   * branch. A node that starts from the project's files (and has no branch yet) ends the search:
-   * null means the user's current commit.
+   * Where to start a node's files from: the nearest node up the first-parent line that has a git
+   * branch (a forked node has one before its first run), as its files are on disk now (`onDisk`:
+   * uncommitted changes included, nothing committed). A node that starts from the project's files
+   * (and has no branch yet) ends the search: null means the user's current commit.
    */
-  private startOf(graph: GraphReader, nodeId: string): string | null {
+  private async startRef(top: string, project: Project, graph: GraphReader, nodeId: string): Promise<string | null> {
     for (let id: string | undefined = nodeId; id; id = graph.node(id).parentIds[0]) {
-      const node = graph.node(id);
-      if (node.gitBranch) return node.gitBranch;
-      if (node.filesFromProject) return null;
+      const branch = Worktrees.branchOf(id);
+      if (await this.branchExists(top, branch)) {
+        const ref = await this.onDisk(top, this.worktreeOf(project, id), branch);
+        return ref === branch ? `refs/heads/${branch}` : ref;
+      }
+      if (graph.node(id).filesFromProject) return null;
     }
     return null;
   }
