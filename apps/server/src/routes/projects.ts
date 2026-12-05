@@ -177,6 +177,7 @@ export function projectRoutes({ repo, llm, runs, workspaces, worktrees, backup, 
           merge: runs.mergeState(node, messages.length),
           compacting: runs.compactState(node),
           untrusted: untrustedContext(graph, node.id),
+          folderBusy: runs.folderBusy(node),
         };
       });
       return c.json<GraphResponse>({ project, nodes, deleted: repo.listDeleted(project.id), usage: runs.usage() });
@@ -189,7 +190,7 @@ export function projectRoutes({ repo, llm, runs, workspaces, worktrees, backup, 
       const graph = repo.snapshot(project.id);
       const parentIds = [...new Set(c.req.valid('json').parentIds)];
       for (const id of parentIds) if (repo.getNode(id)?.projectId !== project.id) throw notFound(`Node ${id}`);
-      if (!parentIds.some((id) => repo.getNode(id)?.gitBranch)) return c.json<MergePreview>({ branches: [], conflicts: [] });
+      if (!parentIds.some((id) => repo.getNode(id)?.gitBranch || repo.getNode(id)?.direct)) return c.json<MergePreview>({ branches: [], conflicts: [] });
       return c.json<MergePreview>(await worktrees.previewMerge(project, graph, parentIds));
     })
 
@@ -236,11 +237,12 @@ export function projectRoutes({ repo, llm, runs, workspaces, worktrees, backup, 
     // Another root in the project: an empty node with no parents, sharing the project's folder but
     // no context. It takes the first root's model and effort (the project's default, in effect).
     // `branch`: the git branch it and its descendants work against (created from `from` if new);
-    // its files start from that branch's tip at its first message.
+    // its files start from that branch's tip at its first message. `direct`: it works in the project
+    // folder itself (no copy; whatever branch is checked out there).
     .post('/:projectId/roots', zValidator('json', newRootSchema), async (c) => {
       const project = repo.getProject(c.req.param('projectId'));
       if (!project) throw notFound('Project');
-      const { branch, from } = c.req.valid('json');
+      const { branch, from, direct } = c.req.valid('json');
       let targetBranch: string | null = null;
       if (branch) {
         try {
@@ -253,7 +255,7 @@ export function projectRoutes({ repo, llm, runs, workspaces, worktrees, backup, 
       const first = repo.listNodes(project.id).find((n) => n.parentIds.length === 0);
       const root = repo.createNode({
         projectId: project.id, title: 'New thread', parentIds: [], model: first?.model ?? null, effort: first?.effort ?? null, targetBranch,
-        sandboxed: project.sandbox.newNodes,
+        sandboxed: project.sandbox.newNodes && !direct, direct,
       });
       return c.json(root, 201);
     })

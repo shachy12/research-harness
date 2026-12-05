@@ -2,17 +2,19 @@ import {
   type Attachment,
   type ChatStreamEvent,
   type DagNode,
+  type FolderHolder,
   type ForkProposal,
   type MergedResult,
   type MergeState,
   type Message,
+  type Project,
   type RunStatus,
   type ToolCall,
   type UsageLimit,
   toolActivity,
 } from '@harness/shared';
 import { fullSegments, lastReplySandboxed } from './dag/context.ts';
-import { COMPACT_INSTRUCTION, DRAFT_RESULT_INSTRUCTION, SYSTEM_PROMPT, buildChatRequest, editNote, hostNote, sandboxNote, segmentTurns, withAttachments } from './dag/prompt.ts';
+import { COMPACT_INSTRUCTION, DRAFT_RESULT_INSTRUCTION, SYSTEM_PROMPT, buildChatRequest, directNote, editNote, hostNote, sandboxNote, segmentTurns, withAttachments } from './dag/prompt.ts';
 import { type SessionPlan, planSession } from './dag/session.ts';
 import type { Repository } from './db/repository.ts';
 import { ProviderError, classifyError } from './llm/errors.ts';
@@ -29,6 +31,9 @@ type Listener = (event: ChatStreamEvent) => void;
 
 interface Run {
   nodeId: string;
+  projectId: string;
+  /** The node works in the project folder itself (only one such run per project, see `folderHolder`). */
+  direct: boolean;
   startedAt: string;
   /** What the model is doing right now, for the "Working" indicators. */
   activity: string;
@@ -577,7 +582,26 @@ export class RunManager {
     }
     if (this.compactJobs.has(nodeId)) throw conflict('This branch is still waiting for its compact; it starts on its own once it is written.');
     if (node.compact && node.compactText === null) throw conflict('This branch has no compact yet. Retry it first.');
+    const holder = node.direct ? this.folderHolder(node.projectId, node.id) : null;
+    if (holder) throw conflict(folderBusyMessage(holder));
     return node;
+  }
+
+  /**
+   * The node of the project replying in the project folder itself right now (`DagNode.direct`), if
+   * any besides `exceptId`. Only one such reply runs at a time: they would edit the same files.
+   */
+  folderHolder(projectId: string, exceptId?: string): FolderHolder | null {
+    for (const run of this.runs.values()) {
+      if (!run.direct || run.projectId !== projectId || run.nodeId === exceptId) continue;
+      return { id: run.nodeId, title: this.repo.getNode(run.nodeId, { includeDeleted: true })?.title ?? 'Another node' };
+    }
+    return null;
+  }
+
+  /** For a node working in the project folder: the other node replying there now (it has to wait). */
+  folderBusy(node: DagNode): FolderHolder | null {
+    return node.direct ? this.folderHolder(node.projectId, node.id) : null;
   }
 
   /** Start answering the node's last (already saved) user message. A node marked done is open again. */
@@ -587,6 +611,8 @@ export class RunManager {
     const request = buildChatRequest(this.repo.snapshot(node.projectId), node.id);
     const run: Run = {
       nodeId: node.id,
+      projectId: node.projectId,
+      direct: node.direct,
       startedAt: new Date().toISOString(),
       activity: 'Starting',
       text: '',
@@ -597,7 +623,7 @@ export class RunManager {
       proposal: null,
       asksLeft: this.askLimit,
       waiting: null,
-      sandboxed: node.sandboxed,
+      sandboxed: node.sandboxed && !node.direct,
       listeners: new Set(),
       abort: new AbortController(),
     };
@@ -618,6 +644,8 @@ export class RunManager {
   private async prepare(run: Run, ctx: ReplyContext, pending: Pending): Promise<ReplyContext> {
     const node = this.repo.getNode(ctx.nodeId)!;
     const project = this.repo.getProject(node.projectId)!;
+    // A node working in the project folder edits it directly: no copy, never in the sandbox.
+    if (node.direct) return this.prepareDirect(node, project, ctx, pending);
     let copy: NodeWorktree | null = null;
     if (this.llm.canEdit) {
       run.activity = 'Preparing files';
@@ -644,6 +672,24 @@ export class RunManager {
     const attachments = pending.attachments.map((a) => ({ ...a, path: local(a.path) }));
     const message = [...notes, withAttachments(pending.content, attachments)].join('\n\n');
     return { ...ctx, message, edit: copy ? { dir: copy.editDir } : null, sandbox };
+  }
+
+  /**
+   * A node working in the project folder: it edits the folder itself (the project must be a git
+   * repository, like for copies, so forks and merges from it can start from its files). Its first
+   * reply is told where it works; leaving the sandbox (a branch of a sandboxed node) is said too.
+   */
+  private async prepareDirect(node: DagNode, project: Project, ctx: ReplyContext, pending: Pending): Promise<ReplyContext> {
+    if (!this.llm.canEdit) return { ...ctx, message: withAttachments(pending.content, pending.attachments) };
+    await this.worktrees.setUp(project);
+    const graph = this.repo.snapshot(node.projectId);
+    const notes: string[] = [];
+    if (lastReplySandboxed(graph, node.id)) notes.push(hostNote({ hostWorkDir: ctx.workDir, workDir: containerPath(ctx.workDir), editDir: null }));
+    if (!graph.messages(node.id).some((m) => m.role === 'assistant')) {
+      notes.push(directNote({ dir: ctx.workDir, branch: await this.worktrees.checkedOut(project) }));
+    }
+    const message = [...notes, withAttachments(pending.content, pending.attachments)].join('\n\n');
+    return { ...ctx, message, edit: { dir: ctx.workDir }, sandbox: null };
   }
 
   private async scrubCopy(nodeId: string): Promise<void> {
@@ -797,3 +843,8 @@ export class RunManager {
 
 /** A merge that can't go on for a reason the user can act on (not a model failure). */
 class MergeError extends Error {}
+
+/** Why a node working in the project folder can't reply now. */
+export function folderBusyMessage(holder: FolderHolder): string {
+  return `"${holder.title}" is working in the project folder right now. Only one node can work there at a time: wait until it has finished (or stop it), then try again.`;
+}

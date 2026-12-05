@@ -132,7 +132,20 @@ export interface DagNode {
    * if any merged node is.
    */
   sandboxed: boolean;
+  /**
+   * Works directly in the project folder, with no copy of its own: its edits change the user's
+   * files right away (no branch, no Apply). Only one such node of a project replies at a time
+   * (`NodeSummary.folderBusy`). Chosen when it is created (a new root, or per branch in the fork
+   * dialog); never runs in the sandbox.
+   */
+  direct: boolean;
   createdAt: string;
+}
+
+/** The node working in the project folder right now (see `DagNode.direct`). */
+export interface FolderHolder {
+  id: string;
+  title: string;
 }
 
 /** One merged node's result as a merge node received it. */
@@ -277,6 +290,11 @@ export interface NodeSummary extends DagNode {
   compacting: MergeState | null;
   /** Its context includes replies written in the sandbox (see `NodeDetail.untrusted`). */
   untrusted: boolean;
+  /**
+   * A node working in the project folder (`direct`) can't reply now: another one of the project is
+   * replying there. Null otherwise (also for nodes with their own copy).
+   */
+  folderBusy: FolderHolder | null;
 }
 
 export interface RunStatus {
@@ -356,6 +374,8 @@ export interface NodeDetail {
    * off for it asks the user first.
    */
   untrusted: boolean;
+  /** See `NodeSummary.folderBusy`. */
+  folderBusy: FolderHolder | null;
 }
 
 /**
@@ -414,9 +434,10 @@ export interface NodeFiles {
   /**
    * 'copy': the node's own copy (its worktree). Before its first reply a node has none yet:
    * 'branch' is its git branch (made when it was forked), 'start' the files it will start from
-   * (the nearest ancestor's branch, or the project's checked-out commit).
+   * (the nearest ancestor's branch, or the project's checked-out commit). 'folder': the project
+   * folder itself, for a node that works there directly (`DagNode.direct`).
    */
-  source: 'copy' | 'branch' | 'start';
+  source: 'copy' | 'branch' | 'start' | 'folder';
   /** The folder VS Code opens: the project folder inside the node's copy (null: no copy yet). */
   folder: string | null;
   /** Paths relative to the project folder, with '/' separators, sorted. */

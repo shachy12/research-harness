@@ -1,5 +1,5 @@
 import type { NodeStatus } from '@harness/shared'
-import { LoaderIcon } from 'lucide-react'
+import { FolderOpenIcon, LoaderIcon } from 'lucide-react'
 import type { Activity } from '@/lib/activity'
 import { cn } from '@/lib/utils'
 
@@ -17,6 +17,7 @@ const ACTIVITY: Record<Activity, { label: string; className: string }> = {
   yours: { label: '● Your turn', className: 'bg-merge-soft text-merge' },
   failed: { label: '! No reply', className: 'bg-destructive/10 text-destructive' },
   limit: { label: '! Limit reached', className: 'bg-destructive/10 text-destructive' },
+  'folder-busy': { label: '⏸ Folder busy', className: 'bg-merge-soft text-merge' },
   forked: { label: '◆ Forked', className: 'bg-muted text-frozen' },
 }
 
@@ -59,6 +60,15 @@ export function MergeChip() {
 /** A branch that started from a compact of its parent instead of the whole conversation. */
 export function CompactChip() {
   return <span className={cn(chip, 'bg-muted text-muted-foreground')} title="Starts from a compact of its parent's conversation">⇲ Compact</span>
+}
+
+/** A node working in the project folder itself, with no copy of its own (`DagNode.direct`). */
+export function DirectChip() {
+  return (
+    <span className={cn(chip, 'bg-muted text-muted-foreground')} title="Works in the project folder itself: its changes are in your files right away, with no copy and no Apply">
+      <FolderOpenIcon className="size-3" aria-hidden="true" /> Project folder
+    </span>
+  )
 }
 
 /** The git branch a root (and everything under it) works against. */

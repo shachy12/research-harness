@@ -82,6 +82,16 @@ describe('ClaudeCodeProvider', () => {
     expect(() => toolArgs(dir, { dir: path.dirname(dir) })).toThrow(/inside the project folder/);
   });
 
+  it('a node working in the project folder edits anywhere in it except Harness\'s own folder', () => {
+    const flag = (list: string[], name: string) => list[list.indexOf(name) + 1];
+    const args = toolArgs(dir, { dir });
+    expect(flag(args, '--tools')).toBe('WebSearch,WebFetch,Read,Glob,Grep,Edit,Write,Bash');
+    expect(flag(args, '--allowedTools')).toBe(`WebSearch,WebFetch,Edit(./**),Edit(${absoluteRule(dir)}/**),Read(${absoluteRule(dir)}/**),Bash`);
+    expect(flag(args, '--disallowedTools')).toBe(`Edit(./.harness/**),Edit(${absoluteRule(path.join(dir, '.harness'))}/**)`);
+    // The same tool list as a copy's, so the prompt cache carries over between the two.
+    expect(flag(args, '--tools')).toBe(flag(toolArgs(dir, { dir: path.join(dir, 'copy') }), '--tools'));
+  });
+
   it('writes absolute permission rules in the form the CLI matches', () => {
     if (process.platform === 'win32') {
       expect(absoluteRule('C:\\Users\\Me\\GPU OS\\.harness\\work\\ab')).toBe('//c/Users/Me/GPU OS/.harness/work/ab');

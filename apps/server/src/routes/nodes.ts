@@ -113,6 +113,7 @@ export function nodeRoutes({ repo, llm, runs, workspaces, worktrees, checkModel,
         compacting: runs.compactState(node),
         usage: runs.usage(),
         untrusted: untrustedContext(graph, node.id),
+        folderBusy: runs.folderBusy(node),
       });
     })
 
@@ -138,6 +139,7 @@ export function nodeRoutes({ repo, llm, runs, workspaces, worktrees, checkModel,
     .put('/:nodeId/sandbox', zValidator('json', sandboxToggleSchema), (c) => {
       const node = requireNode(c.req.param('nodeId'));
       if (runs.isRunning(node.id)) throw conflict('Wait for the current reply to finish.');
+      if (node.direct && c.req.valid('json').sandboxed) throw new HttpError(400, 'This node works in the project folder itself, which never runs in the sandbox.');
       repo.setSandboxed(node.id, c.req.valid('json').sandboxed);
       return c.json(repo.getNode(node.id)!);
     })
@@ -255,14 +257,14 @@ export function nodeRoutes({ repo, llm, runs, workspaces, worktrees, checkModel,
       const { filesFromProject } = c.req.valid('json');
       // The branches run where the parent does, unless the fork dialog said otherwise.
       const sandboxed = c.req.valid('json').sandboxed ?? parent.sandboxed;
-      const branches: { prompt: string; title: string; attachments: Attachment[]; model: string | null; effort: Effort | null; compact: boolean }[] = [];
-      for (const { prompt, title, attachments, model, effort, compact } of c.req.valid('json').branches) {
+      const branches: { prompt: string; title: string; attachments: Attachment[]; model: string | null; effort: Effort | null; compact: boolean; direct: boolean }[] = [];
+      for (const { prompt, title, attachments, model, effort, compact, direct } of c.req.valid('json').branches) {
         const checked = workspaces.validate(project, attachments);
         if ('error' in checked) throw new HttpError(400, checked.error);
         // A branch keeps its parent's model and effort unless it was given its own.
         const settings = { model: model === undefined ? parent.model : model, effort: effort === undefined ? parent.effort : effort };
         if (model !== undefined || effort !== undefined) await checkModel(settings.model, settings.effort);
-        branches.push({ prompt, title: title ?? titleFromPrompt(prompt), attachments: checked, ...settings, compact });
+        branches.push({ prompt, title: title ?? titleFromPrompt(prompt), attachments: checked, ...settings, compact, direct });
       }
       busy();
       // A compact needs a conversation to summarize.
@@ -274,23 +276,28 @@ export function nodeRoutes({ repo, llm, runs, workspaces, worktrees, checkModel,
       // session as it is now; the parent's next message continues in a copy (`planSession`). It
       // works against the parent's git branch. A compact branch starts from a compact instead.
       const children = repo.transaction(() =>
-        branches.map(({ title, model, effort, compact }) =>
+        branches.map(({ title, model, effort, compact, direct }) =>
           repo.createNode({
             projectId: parent.projectId, title, parentIds: [parent.id], model, effort, forkPoint, forkSession: parent.sessionId,
-            filesFromProject, targetBranch: parent.targetBranch, compact, sandboxed,
+            filesFromProject, targetBranch: parent.targetBranch, compact, sandboxed: sandboxed && !direct, direct,
           }),
         ),
       );
       llm.release?.(parent.id); // its next message starts a new process on the copy
-      // Branches starting from the project's files get their git branch at their first run (`ensure`).
-      if (parent.gitBranch && !filesFromProject) {
+      // Branches starting from the project's files get their git branch at their first run (`ensure`),
+      // and branches working in the project folder never get one.
+      const copies = children.filter((child) => !child.direct).map((child) => child.id);
+      if ((parent.gitBranch || parent.direct) && !filesFromProject && copies.length) {
         // Queued before the children's copies are made: they start from the parent's files as they are now.
         worktrees
-          .fork(project, parent.id, children.map((child) => child.id))
+          .fork(project, parent.id, copies, { fromFolder: parent.direct })
           .catch((err: unknown) => console.error(`[git] fork ${parent.id}:`, err));
       }
       children.forEach((child, i) => {
         const { prompt, attachments, compact } = branches[i];
+        // Only one node replies in the project folder at a time: a branch working there while
+        // another one does gets its first message saved, unanswered (its chat says why; Retry).
+        if (child.direct && runs.folderHolder(child.projectId)) return repo.addMessage(child.id, 'user', prompt, { attachments });
         if (!compact) return runs.start(child.id, prompt, attachments);
         // Its first message is saved now and answered once the compact is written (one compact
         // for all the compact branches of this fork).
@@ -372,6 +379,9 @@ export function nodeRoutes({ repo, llm, runs, workspaces, worktrees, checkModel,
       const node = requireNode(c.req.param('nodeId'));
       if (!node.gitBranch) throw new HttpError(400, 'This node has no file changes.');
       if (runs.isRunning(node.id)) throw conflict('Wait for the current reply to finish.');
+      // Apply may merge in the project folder, where that node is editing the files.
+      const holder = runs.folderHolder(node.projectId);
+      if (holder) throw conflict(`"${holder.title}" is working in the project folder right now. Apply once it has finished.`);
       const project = repo.getProject(node.projectId)!;
       const result = await worktrees.apply(project, node.id, node.title, node.targetBranch);
       if (!result.ok) throw new HttpError(409, result.error);

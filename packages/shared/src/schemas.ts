@@ -88,7 +88,9 @@ export const modelSettingsSchema = z.object({
  * `model` / `effort` left out means the parent's. `filesFromProject`: the branches' copies of the
  * files start from the project's branch (the parent's `targetBranch`, else the checked-out one)
  * instead of the parent's copy. `compact`: the branch starts from a compact of the parent's
- * conversation instead of all of it (branches asking for one share a single compact).
+ * conversation instead of all of it (branches asking for one share a single compact). `direct`:
+ * the branch works in the project folder itself instead of a copy (`DagNode.direct`; never
+ * sandboxed, and only one such node of a project replies at a time).
  */
 export const forkSchema = z.object({
   filesFromProject: z.boolean().default(false),
@@ -102,10 +104,16 @@ export const forkSchema = z.object({
       model: modelField.optional(),
       effort: effortField.optional(),
       compact: z.boolean().default(false),
+      direct: z.boolean().default(false),
     }))
     .min(1)
     .max(12),
-});
+})
+  // A branch working in the project folder has no copy, so it can't start its files elsewhere.
+  .refine((v) => !(v.filesFromProject && v.branches.some((b) => b.direct)), {
+    message: "A branch working in the project folder has no copy, so it can't start its files from the project's branch",
+    path: ['filesFromProject'],
+  });
 
 /**
  * Merge any nodes. The merged node is created right away; each node's result is drafted in the
@@ -127,11 +135,16 @@ export const mergeSchema = z.object({
  * Another root in a project (POST /projects/:id/roots). `branch`: the git branch it works against
  * (`DagNode.targetBranch`); an existing branch is used as it is, a new name is created from `from`
  * (a branch; left out: the project folder's current commit). Left out: the checked-out branch.
+ * `direct`: it works in the project folder itself (`DagNode.direct`), so on whatever branch is
+ * checked out there; not with `branch`.
  */
-export const newRootSchema = z.object({
-  branch: z.string().trim().min(1).max(200).optional(),
-  from: z.string().trim().min(1).max(200).optional(),
-});
+export const newRootSchema = z
+  .object({
+    branch: z.string().trim().min(1).max(200).optional(),
+    from: z.string().trim().min(1).max(200).optional(),
+    direct: z.boolean().default(false),
+  })
+  .refine((v) => !(v.direct && v.branch), 'A root working in the project folder uses the branch checked out there');
 
 /** Mark a node done (a green marker), or not. A new message clears it too. */
 export const doneSchema = z.object({

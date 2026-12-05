@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { type BranchResult, type Effort, type ModelOption, type ToolCall, branchResultSchema } from '@harness/shared';
+import { type BranchResult, type Effort, type ModelOption, type ToolCall, MANAGED_DIR, branchResultSchema } from '@harness/shared';
 import { z } from 'zod/v4';
 import { SYSTEM_PROMPT } from '../dag/prompt.ts';
 import { type SessionPlan, firstMessage } from '../dag/session.ts';
@@ -363,9 +363,18 @@ export function toolArgs(workDir: string, edit: ReplyContext['edit'], mcpUrl: st
   const harness = mcpUrl ? `,${HARNESS_ALLOWED}` : '';
   if (!edit) return ['--tools', TOOLS, '--allowedTools', PRE_APPROVED + harness, ...mcpArgs(mcpUrl)];
   const rel = path.relative(workDir, edit.dir).split(path.sep).join('/');
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) throw new Error(`The editable copy must be inside the project folder: ${edit.dir}`);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error(`The editable copy must be inside the project folder: ${edit.dir}`);
+  const tools = ['--tools', `${TOOLS},${EDIT_TOOLS}`];
+  if (!rel) {
+    // A node working in the project folder itself: edits anywhere in it but Harness's own folder
+    // (the other nodes' copies are in there). Deny rules win over allow rules.
+    const managed = path.join(workDir, MANAGED_DIR);
+    const edits = `Edit(./**),Edit(${absoluteRule(workDir)}/**),Read(${absoluteRule(workDir)}/**)`;
+    const denied = `Edit(./${MANAGED_DIR}/**),Edit(${absoluteRule(managed)}/**)`;
+    return [...tools, '--allowedTools', `${PRE_APPROVED},${edits},Bash${harness}`, '--disallowedTools', denied, ...mcpArgs(mcpUrl)];
+  }
   const edits = `Edit(${rel}/**),Edit(${absoluteRule(edit.dir)}/**),Read(${absoluteRule(workDir)}/**)`;
-  return ['--tools', `${TOOLS},${EDIT_TOOLS}`, '--allowedTools', `${PRE_APPROVED},${edits},Bash${harness}`, ...mcpArgs(mcpUrl)];
+  return [...tools, '--allowedTools', `${PRE_APPROVED},${edits},Bash${harness}`, ...mcpArgs(mcpUrl)];
 }
 
 /**

@@ -150,6 +150,11 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE messages ADD COLUMN sandboxed INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE projects ADD COLUMN sandbox TEXT;
   `,
+  // 17: `nodes.direct`: the node works in the project folder itself, with no copy of its own
+  // (DagNode.direct).
+  `
+  ALTER TABLE nodes ADD COLUMN direct INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 /** Where backups of a database file go: `backups/` next to it. */

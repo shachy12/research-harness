@@ -1,9 +1,9 @@
-import { type Attachment, type DagNode, type ForkProposal, type NodeDetail, type NodeSummary, formatElapsed, toolActivity } from '@harness/shared'
+import { type Attachment, type DagNode, type FolderHolder, type ForkProposal, type NodeDetail, type NodeSummary, formatElapsed, toolActivity } from '@harness/shared'
 import { CodeXmlIcon, PencilIcon, Trash2Icon } from 'lucide-react'
 import { Fragment, Suspense, lazy, useEffect, useEffectEvent, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { useGraph, useNodeChanges, useNodeDetail, useOpenInEditor, useReloadFiles, useRetry, useSetDone } from '@/api/queries'
-import { CompactChip, MergeChip, StatusChip } from '@/components/StatusChip'
+import { CompactChip, DirectChip, MergeChip, StatusChip } from '@/components/StatusChip'
 import { UsageBanner } from '@/components/UsageBanner'
 import { activityOf } from '@/lib/activity'
 import { Button } from '@/components/ui/button'
@@ -260,12 +260,17 @@ function Conversation({ detail, onDialog, hidden, onWorking }: {
   const send = (text: string, attachments: Attachment[] = []) => {
     pinNext() // your message goes to the top; the reply then grows below it without moving the view
     setSentFiles(attachments)
-    void stream.send(text, attachments, messages.length)
+    // Refused (e.g. another node works in the project folder): give the text back to the composer.
+    void stream.send(text, attachments, messages.length).then((failed) => {
+      if (failed && !draft.text.trim()) draft.setText(text)
+    })
   }
   const showStreamed = stream.active && messages.length === stream.baseline
 
   // Progress while working: what the model is doing right now, and for how long.
   const working = stream.active || detail.running
+  // Another node works in the project folder (this node works there too): it has to wait.
+  const folderBusy = working ? null : detail.folderBusy
   useEffect(() => onWorking(working), [onWorking, working])
   const pending = merge ?? compacting
   const now = useNow(working || pending?.running === true)
@@ -295,7 +300,7 @@ function Conversation({ detail, onDialog, hidden, onWorking }: {
 
   const submit = () => {
     const text = draft.text.trim()
-    if (!text || stream.active || files.uploading) return
+    if (!text || stream.active || files.uploading || folderBusy) return
     draft.clear()
     send(text, files.ready)
     files.clear()
@@ -342,11 +347,12 @@ function Conversation({ detail, onDialog, hidden, onWorking }: {
             </h1>
             <StatusChip
               status={node.status}
-              activity={activityOf(node.status, working, messages.at(-1)?.role ?? null, limitReached, forks.some((f) => f.at === messages.length), merge, compacting)}
+              activity={activityOf(node.status, working, messages.at(-1)?.role ?? null, limitReached, forks.some((f) => f.at === messages.length), merge, compacting, folderBusy !== null)}
               elapsed={elapsed}
             />
             {node.parentIds.length > 1 && <MergeChip />}
             {node.compact && <CompactChip />}
+            {node.direct && <DirectChip />}
           </div>
 
           <UsageBanner usage={detail.usage} />
@@ -404,6 +410,7 @@ function Conversation({ detail, onDialog, hidden, onWorking }: {
           {unanswered ? (
             <NoReply
               error={stream.error}
+              folderBusy={folderBusy}
               limit={limitReached ? detail.usage : null}
               retrying={retry.isPending}
               retryError={retry.error?.message}
@@ -441,6 +448,12 @@ function Conversation({ detail, onDialog, hidden, onWorking }: {
               }}
             >
               <PendingAttachments files={files.files} onRemove={files.remove} />
+              {folderBusy && !unanswered && (
+                <p role="status" className="rounded-lg bg-merge-soft px-3 py-2 text-sm text-merge">
+                  "{folderBusy.title}" is working in the project folder right now. Only one node works there at a time:
+                  you can send once it has finished.
+                </p>
+              )}
               <div className="flex items-end gap-2">
               <AttachMenu onFiles={files.addFiles} onFolders={files.addFolders} />
               <Textarea
@@ -462,8 +475,8 @@ function Conversation({ detail, onDialog, hidden, onWorking }: {
               ) : (
                 <Button
                   type="submit"
-                  disabled={!draft.text.trim() || files.uploading}
-                  title={files.uploading ? 'Waiting for uploads to finish' : undefined}
+                  disabled={!draft.text.trim() || files.uploading || folderBusy !== null}
+                  title={files.uploading ? 'Waiting for uploads to finish' : folderBusy ? `Waiting for "${folderBusy.title}" to finish in the project folder` : undefined}
                 >
                   Send
                 </Button>
@@ -494,7 +507,7 @@ function Conversation({ detail, onDialog, hidden, onWorking }: {
                 ✓ {done ? 'Done' : 'Mark done'}
               </Button>
             )}
-            {canWrite && <SandboxToggle node={node} untrusted={detail.untrusted} disabled={working} />}
+            {canWrite && !node.direct && <SandboxToggle node={node} untrusted={detail.untrusted} disabled={working} />}
             {canWrite && (
               <NodeModelPicker
                 node={node}
@@ -512,8 +525,10 @@ function Conversation({ detail, onDialog, hidden, onWorking }: {
 }
 
 /** The last message got no reply: say why (when known) and offer to send it again. */
-function NoReply({ error, limit, retrying, retryError, onRetry }: {
+function NoReply({ error, folderBusy, limit, retrying, retryError, onRetry }: {
   error: StreamError | null
+  /** Another node works in the project folder, so this one (working there too) has to wait. */
+  folderBusy: FolderHolder | null
   limit: NodeDetail['usage']
   retrying: boolean
   retryError?: string
@@ -521,8 +536,9 @@ function NoReply({ error, limit, retrying, retryError, onRetry }: {
 }) {
   const now = useNow(true, 30_000)
   const resetsAt = error?.resetsAt ?? limit?.resetsAt
-  const message =
-    error?.kind === 'usage_limit' || (!error && limit)
+  const message = folderBusy
+    ? `"${folderBusy.title}" is working in the project folder right now, and only one node works there at a time. Retry once it has finished.`
+    : error?.kind === 'usage_limit' || (!error && limit)
       ? `Claude ${limit ? limitName(limit) : 'usage limit'} reached${resetsAt ? `: it resets at ${describeReset(resetsAt, now)}` : ''}. Retry once it has reset.`
       : (error?.message ?? 'No reply: it failed or was stopped before writing anything.')
 

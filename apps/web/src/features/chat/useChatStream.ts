@@ -78,21 +78,27 @@ export function useChatStream(nodeId: string) {
     }
   }
 
-  /** Start watching (the previous watch, if any, is dropped). The controller is set synchronously. */
-  const run = async (userText: string | null, baseline: number, start: (signal: AbortSignal) => Promise<void>) => {
+  /**
+   * Start watching (the previous watch, if any, is dropped). The controller is set synchronously.
+   * Resolves true if the request failed (e.g. the server refused the message), false otherwise.
+   */
+  const run = async (userText: string | null, baseline: number, start: (signal: AbortSignal) => Promise<void>): Promise<boolean> => {
     abortRef.current?.abort()
     const abort = new AbortController()
     abortRef.current = abort
     setState({ ...IDLE, userText, baseline, startedAt: userText ? new Date().toISOString() : null, active: true })
+    let failed = false
     try {
       await start(abort.signal)
     } catch (err) {
-      if (abort.signal.aborted) return // this watch was dropped; the reply goes on without it
+      if (abort.signal.aborted) return false // this watch was dropped; the reply goes on without it
+      failed = true
       setState((s) => ({ ...s, error: { message: err instanceof Error ? err.message : 'Sending failed' } }))
     }
-    if (abort.signal.aborted) return
+    if (abort.signal.aborted) return false
     await refresh()
     setState((s) => ({ ...IDLE, error: s.error }))
+    return failed
   }
 
   return {

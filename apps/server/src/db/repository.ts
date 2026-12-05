@@ -13,7 +13,7 @@ interface NodeRow {
   fork_point: number | null; fork_session: string | null;
   result_upto: number | null; merge_results: string | null; merge_prompt: string | null; files_from_project: number;
   deleted_at: string | null; deleted_links: string | null;
-  target_branch: string | null; compact: number; compact_text: string | null; sandboxed: number;
+  target_branch: string | null; compact: number; compact_text: string | null; sandboxed: number; direct: number;
 }
 
 /** How a child of a deleted node was attached before it became a root (restoring puts it back). */
@@ -65,6 +65,7 @@ const toNode = (r: NodeRow): DagNode => ({
   gitBranch: r.git_branch,
   filesChanged: r.files_changed,
   sandboxed: r.sandboxed === 1,
+  direct: r.direct === 1,
   createdAt: r.created_at,
 });
 const toMessage = (r: MessageRow): Message => ({
@@ -200,16 +201,18 @@ export class Repository {
     compact?: boolean;
     /** Its replies run in the sandbox. */
     sandboxed?: boolean;
+    /** It works in the project folder itself (never sandboxed). */
+    direct?: boolean;
   }): DagNode {
     const id = randomUUID();
     this.db
       .prepare(`INSERT INTO nodes (id, project_id, title, title_source, prompt_title, parent_ids, status, result, model, effort,
-                  fork_point, fork_session, merge_prompt, files_from_project, target_branch, compact, sandboxed, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'open', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+                  fork_point, fork_session, merge_prompt, files_from_project, target_branch, compact, sandboxed, direct, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'open', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(id, input.projectId, input.title, input.titleSource ?? 'prompt', input.title, JSON.stringify(input.parentIds),
         input.model ?? null, input.effort ?? null, input.forkPoint ?? null, input.forkSession ?? null,
         input.mergePrompt ?? null, input.filesFromProject ? 1 : 0, input.targetBranch ?? null, input.compact ? 1 : 0,
-        input.sandboxed ? 1 : 0, now());
+        input.sandboxed && !input.direct ? 1 : 0, input.direct ? 1 : 0, now());
     return this.getNode(id)!;
   }
 
