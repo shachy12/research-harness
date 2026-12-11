@@ -1,5 +1,5 @@
 import 'katex/dist/katex.min.css'
-import { useMemo } from 'react'
+import { memo, useMemo } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import rehypeKatex from 'rehype-katex'
 import remarkGfm from 'remark-gfm'
@@ -23,8 +23,11 @@ const link: Components['a'] = (props) => <a {...props} target="_blank" rel="nore
  * With a `messageId` (a saved reply), list items, table rows and sections (a heading or bold lead-in
  * line and what follows it) can be clicked to pick them for a fork. `base` is where `text` starts in
  * the reply (a reply is rendered in pieces between its tool calls).
+ *
+ * Memoized: parsing and typesetting is slow (a long chat takes hundreds of milliseconds), so a piece
+ * is only rendered again when its own text changes, not whenever the page around it does.
  */
-export function Markdown({ text, messageId, base = 0 }: { text: string; messageId?: string; base?: number }) {
+export const Markdown = memo(function Markdown({ text, messageId, base = 0 }: { text: string; messageId?: string; base?: number }) {
   const prepared = useMemo(() => prepareMath(text), [text])
   // Stable between renders, so ticking an item doesn't remount the whole reply.
   const components = useMemo<Components>(
@@ -49,4 +52,4 @@ export function Markdown({ text, messageId, base = 0 }: { text: string; messageI
       </ReactMarkdown>
     </div>
   )
-}
+})

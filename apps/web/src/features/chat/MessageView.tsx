@@ -1,5 +1,5 @@
 import type { Attachment, Role, ToolCall } from '@harness/shared'
-import { useMemo } from 'react'
+import { memo, useMemo } from 'react'
 import { prepareMath } from '@/lib/math'
 import { replyParts } from '@/lib/replyParts'
 import { cn } from '@/lib/utils'
@@ -8,7 +8,12 @@ import { Markdown } from './Markdown'
 import { ToolCalls } from './ToolCalls'
 import { SandboxMark } from '@/features/sandbox/SandboxToggle'
 
-export function MessageView({ id, role, text, toolCalls = [], attachments = [], streaming, sandboxed }: {
+/**
+ * One message of the chat. Memoized, so typing in the composer, the elapsed-time tick or a streamed
+ * reply doesn't render every earlier message again (saved messages keep their objects between
+ * fetches: TanStack Query reuses unchanged data).
+ */
+export const MessageView = memo(function MessageView({ id, role, text, toolCalls = NONE, attachments = NO_FILES, streaming, sandboxed }: {
   /** Saved messages carry their id so the chat can scroll to them and track what was read. */
   id?: string
   role: Role
@@ -45,7 +50,10 @@ export function MessageView({ id, role, text, toolCalls = [], attachments = [], 
       )}
     </div>
   )
-}
+})
+
+const NONE: ToolCall[] = []
+const NO_FILES: Attachment[] = []
 
 /** A reply's text with its tool calls in the places they ran. */
 function ReplyBody({ id, text, toolCalls, streaming }: { id?: string; text: string; toolCalls: ToolCall[]; streaming?: boolean }) {

@@ -62,6 +62,8 @@ export function useDraft(nodeId: string) {
   const draft = useSyncExternalStore(subscribe, () => load()[nodeId] ?? EMPTY)
   return {
     text: draft.text,
+    /** The text as it is now (`text` is the copy from the last render). */
+    current: () => load()[nodeId]?.text ?? '',
     setText: (text: string) => update(nodeId, { text }),
     clear: () => update(nodeId, EMPTY),
   }
