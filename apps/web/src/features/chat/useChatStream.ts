@@ -22,8 +22,10 @@ export interface StreamState {
   /** When the reply started (from the server when attaching; now when sending). */
   startedAt: string | null
   /**
-   * How many saved messages the page had when this reply started. The streamed copies are shown
-   * while the saved list still has that many; once the refetch adds the reply, they give way.
+   * How many saved messages the page had when this reply started. The streamed copy of the user
+   * message is shown while the saved list still has that many; the streamed reply while it has at
+   * most one more (the user message, saved when it was sent); once the refetch adds the reply, it
+   * gives way.
    */
   baseline: number
   active: boolean

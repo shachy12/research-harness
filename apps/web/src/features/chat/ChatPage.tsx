@@ -262,7 +262,11 @@ function Conversation({ detail, onDialog, hidden, onWorking }: {
     setSentFiles(attachments)
     return stream.send(text, attachments, messages.length)
   }
-  const showStreamed = stream.active && messages.length === stream.baseline
+  // The server saves your message as soon as you send it, so the saved list may already hold it
+  // (any refetch during the reply, e.g. when the window is shown again): the streamed copy of your
+  // message gives way then, but the streamed reply stays until the saved reply arrives.
+  const showStreamedUser = stream.active && messages.length === stream.baseline
+  const showStreamed = stream.active && messages.length <= stream.baseline + (stream.userText !== null ? 1 : 0)
 
   // Progress while working: what the model is doing right now, and for how long.
   const working = stream.active || detail.running
@@ -376,7 +380,7 @@ function Conversation({ detail, onDialog, hidden, onWorking }: {
               {forkMarker(i + 1)}
             </Fragment>
           ))}
-          {showStreamed && stream.userText && <MessageView role="user" text={stream.userText} attachments={sentFiles} />}
+          {showStreamedUser && stream.userText && <MessageView role="user" text={stream.userText} attachments={sentFiles} />}
           {showStreamed && (stream.replyText || stream.toolCalls.length > 0) && (
             <MessageView role="assistant" text={stream.replyText} toolCalls={stream.toolCalls} streaming />
           )}
