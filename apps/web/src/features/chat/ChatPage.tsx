@@ -236,8 +236,7 @@ function Conversation({ detail, onDialog, hidden, onWorking }: {
   const selection = useListSelection()
   const picked = selection ? resolveSelection(selection.items, messages.map((m) => m.id)) : []
   const stream = useChatStream(node.id)
-  // What you wrote and attached but haven't sent is kept per node, also when you leave it.
-  const draft = useDraft(node.id)
+  // The files attached but not sent are kept per node, also when you leave it (the text too: see Composer).
   const [keepFiles] = useState(() => keepDraftFiles(node.id))
   const files = useAttachments(node.projectId, keepFiles)
   const retry = useRetry()
@@ -257,13 +256,11 @@ function Conversation({ detail, onDialog, hidden, onWorking }: {
     contentKey: [messages.length, stream.replyText, stream.userText, stream.toolCalls.length],
     hidden,
   })
+  /** Resolves true if the message was refused (the composer then gets its text back). */
   const send = (text: string, attachments: Attachment[] = []) => {
     pinNext() // your message goes to the top; the reply then grows below it without moving the view
     setSentFiles(attachments)
-    // Refused (e.g. another node works in the project folder): give the text back to the composer.
-    void stream.send(text, attachments, messages.length).then((failed) => {
-      if (failed && !draft.text.trim()) draft.setText(text)
-    })
+    return stream.send(text, attachments, messages.length)
   }
   const showStreamed = stream.active && messages.length === stream.baseline
 
@@ -297,14 +294,6 @@ function Conversation({ detail, onDialog, hidden, onWorking }: {
     if (!detail.running) return
     return startWatching()
   }, [detail.running])
-
-  const submit = () => {
-    const text = draft.text.trim()
-    if (!text || stream.active || files.uploading || folderBusy) return
-    draft.clear()
-    send(text, files.ready)
-    files.clear()
-  }
 
   const done = node.status === 'finished'
   // The last message is yours and nothing is answering it: the reply failed or was stopped early.
@@ -440,49 +429,15 @@ function Conversation({ detail, onDialog, hidden, onWorking }: {
             onClear={() => selection?.clear()}
           />
           {canWrite ? (
-            <form
-              className="flex flex-col gap-2"
-              onSubmit={(e) => {
-                e.preventDefault()
-                submit()
-              }}
-            >
-              <PendingAttachments files={files.files} onRemove={files.remove} />
-              {folderBusy && !unanswered && (
-                <p role="status" className="rounded-lg bg-merge-soft px-3 py-2 text-sm text-merge">
-                  "{folderBusy.title}" is working in the project folder right now. Only one node works there at a time:
-                  you can send once it has finished.
-                </p>
-              )}
-              <div className="flex items-end gap-2">
-              <AttachMenu onFiles={files.addFiles} onFolders={files.addFolders} />
-              <Textarea
-                aria-label="Message"
-                rows={2}
-                placeholder="Message this node… (Enter to send, Shift+Enter for a new line)"
-                value={draft.text}
-                onChange={(e) => draft.setText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault()
-                    submit()
-                  }
-                }}
-                className="max-h-48 min-h-11 resize-none"
-              />
-              {stream.active ? (
-                <Button type="button" variant="outline" onClick={stream.stop}>Stop</Button>
-              ) : (
-                <Button
-                  type="submit"
-                  disabled={!draft.text.trim() || files.uploading || folderBusy !== null}
-                  title={files.uploading ? 'Waiting for uploads to finish' : folderBusy ? `Waiting for "${folderBusy.title}" to finish in the project folder` : undefined}
-                >
-                  Send
-                </Button>
-              )}
-              </div>
-            </form>
+            <Composer
+              nodeId={node.id}
+              files={files}
+              active={stream.active}
+              folderBusy={folderBusy}
+              unanswered={unanswered}
+              onSend={send}
+              onStop={stream.stop}
+            />
           ) : (
             <p className="rounded-lg bg-muted px-3 py-2 text-sm text-muted-foreground">
               {merge
@@ -521,6 +476,82 @@ function Conversation({ detail, onDialog, hidden, onWorking }: {
         </div>
       </div>
     </div>
+  )
+}
+
+/**
+ * The message box. The text you type lives here, not in the conversation, so a keystroke renders
+ * only this box (the unsent text is kept per node, also when you leave it: `useDraft`).
+ */
+function Composer({ nodeId, files, active, folderBusy, unanswered, onSend, onStop }: {
+  nodeId: string
+  files: ReturnType<typeof useAttachments>
+  /** A reply is streaming: Send becomes Stop. */
+  active: boolean
+  folderBusy: FolderHolder | null
+  /** The No-reply box already says the folder is busy. */
+  unanswered: boolean
+  /** Resolves true if the message was refused. */
+  onSend: (text: string, attachments: Attachment[]) => Promise<boolean>
+  onStop: () => void
+}) {
+  const draft = useDraft(nodeId)
+  const submit = () => {
+    const text = draft.text.trim()
+    if (!text || active || files.uploading || folderBusy) return
+    draft.clear()
+    // Refused (e.g. another node works in the project folder): give the text back, unless you've
+    // started a new one meanwhile.
+    void onSend(text, files.ready).then((failed) => {
+      if (failed && !draft.current().trim()) draft.setText(text)
+    })
+    files.clear()
+  }
+
+  return (
+    <form
+      className="flex flex-col gap-2"
+      onSubmit={(e) => {
+        e.preventDefault()
+        submit()
+      }}
+    >
+      <PendingAttachments files={files.files} onRemove={files.remove} />
+      {folderBusy && !unanswered && (
+        <p role="status" className="rounded-lg bg-merge-soft px-3 py-2 text-sm text-merge">
+          "{folderBusy.title}" is working in the project folder right now. Only one node works there at a time:
+          you can send once it has finished.
+        </p>
+      )}
+      <div className="flex items-end gap-2">
+        <AttachMenu onFiles={files.addFiles} onFolders={files.addFolders} />
+        <Textarea
+          aria-label="Message"
+          rows={2}
+          placeholder="Message this node… (Enter to send, Shift+Enter for a new line)"
+          value={draft.text}
+          onChange={(e) => draft.setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              submit()
+            }
+          }}
+          className="max-h-48 min-h-11 resize-none"
+        />
+        {active ? (
+          <Button type="button" variant="outline" onClick={onStop}>Stop</Button>
+        ) : (
+          <Button
+            type="submit"
+            disabled={!draft.text.trim() || files.uploading || folderBusy !== null}
+            title={files.uploading ? 'Waiting for uploads to finish' : folderBusy ? `Waiting for "${folderBusy.title}" to finish in the project folder` : undefined}
+          >
+            Send
+          </Button>
+        )}
+      </div>
+    </form>
   )
 }
 
