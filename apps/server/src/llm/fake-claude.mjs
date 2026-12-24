@@ -11,16 +11,30 @@ const resume = flag('--resume');
 // session, 'f' + the source id for a fork (see fakeSessionId in claude-code.test.ts).
 const uuid = (tag) => `00000000-0000-4000-8000-${Buffer.from(tag).toString('hex').slice(0, 12).padStart(12, '0')}`;
 const sessionId = resume ? (argv.includes('--fork-session') ? uuid(`f${resume}`) : resume) : uuid('new');
-const log = (entry) => appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify(entry) + '\n');
+const log = (entry) => process.env.FAKE_CLAUDE_LOG && appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify(entry) + '\n');
 const out = (event) => process.stdout.write(JSON.stringify(event) + '\n');
 
 if (flag('--input-format') === 'stream-json') {
   // Which CLAUDE* variables reached us (the provider must not pass a parent Claude Code session's on).
   log({ argv, cwd: process.cwd(), claudeEnv: Object.keys(process.env).filter((k) => /^CLAUDE/i.test(k)) });
   createInterface({ input: process.stdin }).on('line', (line) => {
-    const text = JSON.parse(line).message.content;
+    const input = JSON.parse(line);
+    if (input.type === 'control_request') {
+      const models = [
+        { value: 'opus', resolvedModel: 'claude-opus-9', supportedEffortLevels: ['low', 'high'] },
+        { value: 'haiku', resolvedModel: 'claude-haiku-9' },
+      ];
+      out({ type: 'control_response', response: { subtype: 'success', request_id: input.request_id, response: { models } } });
+      return;
+    }
+    const text = input.message.content;
     log({ message: text });
     if (text.includes('crash')) process.exit(3);
+    if (text.includes('no-session')) {
+      // What the CLI sends when the session to resume no longer exists.
+      out({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['No conversation found with session ID: x'] });
+      return;
+    }
 
     out({ type: 'system', subtype: 'init', session_id: sessionId, model: flag('--model') ?? 'claude-opus-5-5' });
     if (text.includes('hit-limit')) {

@@ -180,7 +180,7 @@ export function projectRoutes({ repo, llm, runs, workspaces, worktrees, backup, 
           folderBusy: runs.folderBusy(node),
         };
       });
-      return c.json<GraphResponse>({ project, nodes, deleted: repo.listDeleted(project.id), usage: runs.usage() });
+      return c.json<GraphResponse>({ project, nodes, deleted: repo.listDeleted(project.id), pendingSuggestions: repo.pendingSuggestions(project.id).length, usage: runs.usage() });
     })
 
     // What merging these branches does to their files: changed files and conflicts (nothing is changed).

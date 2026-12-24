@@ -14,9 +14,11 @@ import {
   toolActivity,
 } from '@harness/shared';
 import { fullSegments, lastReplySandboxed } from './dag/context.ts';
-import { COMPACT_INSTRUCTION, DRAFT_RESULT_INSTRUCTION, SYSTEM_PROMPT, buildChatRequest, directNote, editNote, hostNote, sandboxNote, segmentTurns, withAttachments } from './dag/prompt.ts';
+import type { GraphSnapshot } from './dag/graph.ts';
+import { COMPACT_INSTRUCTION, DRAFT_RESULT_INSTRUCTION, SYSTEM_PROMPT, buildChatRequest, changedPagesNote, decisionsNote, directNote, editNote, hostNote, sandboxNote, segmentTurns, withAttachments } from './dag/prompt.ts';
 import { type SessionPlan, planSession } from './dag/session.ts';
 import type { Repository } from './db/repository.ts';
+import type { ChangedPage, Knowledge } from './knowledge.ts';
 import { ProviderError, classifyError } from './llm/errors.ts';
 import type { LLMProvider, ReplyContext } from './llm/index.ts';
 import type { SandboxRun } from './llm/provider.ts';
@@ -50,6 +52,10 @@ interface Run {
   asksLeft: number;
   /** Questions waiting for the user's approval (see allowAsk). */
   waiting: WaitingAsks | null;
+  /** Knowledge base suggestions whose outcome this reply's message tells the model. */
+  told: string[];
+  /** Knowledge base pages this reply's message says have changed. */
+  toldPages: ChangedPage[];
   /** The reply runs in the sandbox (decided when it starts). */
   sandboxed: boolean;
   listeners: Set<Listener>;
@@ -84,6 +90,8 @@ export interface RunOptions {
   approvalTimeoutMs?: number;
   /** Runs sandboxed nodes (default: the stand-in that runs nothing, for tests). */
   sandbox?: Sandbox;
+  /** Without it, models aren't told when knowledge base pages they read change. */
+  knowledge?: Knowledge;
 }
 
 /** A user message waiting for its reply: its text and files (the note telling the model about them is added when the run starts). */
@@ -129,6 +137,7 @@ export class RunManager {
   readonly askLimit: number;
   private readonly approvalTimeoutMs: number;
   readonly sandbox: Sandbox;
+  private readonly knowledge: Knowledge | null;
 
   constructor(repo: Repository, llm: LLMProvider, workspaces: Workspaces, worktrees: Worktrees, options: RunOptions = {}) {
     this.repo = repo;
@@ -139,6 +148,7 @@ export class RunManager {
     this.askLimit = options.askLimit ?? DEFAULT_ASK_LIMIT;
     this.approvalTimeoutMs = options.approvalTimeoutMs ?? APPROVAL_TIMEOUT_MS;
     this.sandbox = options.sandbox ?? new FakeSandbox();
+    this.knowledge = options.knowledge ?? null;
   }
 
   /**
@@ -234,6 +244,17 @@ export class RunManager {
     }
   }
 
+  /** How the provider should continue the node's conversation (see `planSession`), given the sessions it still has. */
+  planFor(graph: GraphSnapshot, nodeId: string, options: { retry?: boolean } = {}): SessionPlan {
+    const { projectId } = graph.node(nodeId);
+    return planSession(graph, nodeId, { ...options, hasSession: (id) => this.hasSession(projectId, id) });
+  }
+
+  private hasSession(projectId: string, sessionId: string): boolean {
+    if (!this.llm.hasSession) return true;
+    return this.llm.hasSession(sessionId, this.workspaces.prepare(this.repo.getProject(projectId)!));
+  }
+
   /** Wait until nothing runs on the node (a reply, or its own merge). */
   private async whenIdle(nodeId: string, signal: AbortSignal, onWait: () => void): Promise<void> {
     while (this.isBusy(nodeId)) {
@@ -263,7 +284,7 @@ export class RunManager {
       workDir: this.workspaces.prepare(this.repo.getProject(node.projectId)!),
       request: buildChatRequest(graph, nodeId, [{ role: 'user', content: DRAFT_RESULT_INSTRUCTION }]),
       message: DRAFT_RESULT_INSTRUCTION,
-      session: planSession(graph, nodeId),
+      session: this.planFor(graph, nodeId),
       model: node.model,
       effort: node.effort,
       edit: null, // drafting runs without tools
@@ -365,7 +386,7 @@ export class RunManager {
         request: { system: SYSTEM_PROMPT, turns: [...turns, { role: 'user', content: COMPACT_INSTRUCTION }] },
         message: COMPACT_INSTRUCTION,
         // The parent's session as it was at the fork (it goes on in a copy); without one, the transcript.
-        session: branch.forkSession
+        session: branch.forkSession && this.hasSession(parent.projectId, branch.forkSession)
           ? { mode: 'fork', sessionId: branch.forkSession, preamble: null, transcript: [] }
           : { mode: 'new', sessionId: null, preamble: null, transcript: turns },
         model: parent.model,
@@ -506,7 +527,7 @@ export class RunManager {
   start(nodeId: string, content: string, attachments: Attachment[] = []): Message {
     const node = this.requireWritable(nodeId);
     // Plan the provider session before saving the message (it depends on what the node had so far).
-    const session = planSession(this.repo.snapshot(node.projectId), nodeId);
+    const session = this.planFor(this.repo.snapshot(node.projectId), nodeId);
     const userMessage = this.repo.addMessage(nodeId, 'user', content, { attachments });
     this.launch(node, session, { content, attachments });
     return userMessage;
@@ -529,7 +550,7 @@ export class RunManager {
     const graph = this.repo.snapshot(node.projectId);
     const last = graph.messages(nodeId).at(-1);
     if (last?.role !== 'user') throw conflict('The last message already has a reply.');
-    this.launch(node, planSession(graph, nodeId, { retry: true }), { content: last.content, attachments: last.attachments });
+    this.launch(node, this.planFor(graph, nodeId, { retry: true }), { content: last.content, attachments: last.attachments });
   }
 
   /**
@@ -623,6 +644,8 @@ export class RunManager {
       proposal: null,
       asksLeft: this.askLimit,
       waiting: null,
+      told: [],
+      toldPages: [],
       sandboxed: node.sandboxed && !node.direct,
       listeners: new Set(),
       abort: new AbortController(),
@@ -663,10 +686,12 @@ export class RunManager {
     const graph = this.repo.snapshot(node.projectId);
     const notes: string[] = [];
     const wasSandboxed = lastReplySandboxed(graph, node.id);
-    if (sandbox && !wasSandboxed) notes.push(sandboxNote({ hostWorkDir: ctx.workDir, workDir: sandbox.workDir, editDir: sandbox.editDir }));
+    // The notes aren't saved with the messages, so a conversation started over from its transcript needs them again.
+    const startsOver = ctx.session.transcript.length > 0;
+    if (sandbox && (!wasSandboxed || startsOver)) notes.push(sandboxNote({ hostWorkDir: ctx.workDir, workDir: sandbox.workDir, editDir: sandbox.editDir }));
     if (!sandbox && wasSandboxed) notes.push(hostNote({ hostWorkDir: ctx.workDir, workDir: containerPath(ctx.workDir), editDir: copy?.editDir ?? null }));
     const firstReply = !graph.messages(node.id).some((m) => m.role === 'assistant');
-    if (copy && (copy.created || firstReply)) {
+    if (copy && (copy.created || firstReply || startsOver)) {
       notes.push(editNote({ dir: local(copy.editDir), branch: copy.branch, merged: copy.merged, conflicts: copy.conflicts, fromProject: copy.fromProject, sandboxed: sandbox != null }));
     }
     const attachments = pending.attachments.map((a) => ({ ...a, path: local(a.path) }));
@@ -685,7 +710,7 @@ export class RunManager {
     const graph = this.repo.snapshot(node.projectId);
     const notes: string[] = [];
     if (lastReplySandboxed(graph, node.id)) notes.push(hostNote({ hostWorkDir: ctx.workDir, workDir: containerPath(ctx.workDir), editDir: null }));
-    if (!graph.messages(node.id).some((m) => m.role === 'assistant')) {
+    if (ctx.session.transcript.length > 0 || !graph.messages(node.id).some((m) => m.role === 'assistant')) {
       notes.push(directNote({ dir: ctx.workDir, branch: await this.worktrees.checkedOut(project) }));
     }
     const message = [...notes, withAttachments(pending.content, pending.attachments)].join('\n\n');
@@ -719,13 +744,30 @@ export class RunManager {
     }
   }
 
+  /**
+   * The message with what happened in the knowledge base since the node's last reply: what the user
+   * decided on its suggestions, and which pages it read have changed (once per change). It counts
+   * as told once a reply is saved, so a retry says it again.
+   */
+  private withKnowledgeNews(run: Run, ctx: ReplyContext): ReplyContext {
+    const outcomes = this.repo.untoldOutcomes(run.nodeId);
+    run.told = outcomes.map((o) => o.id);
+    const project = this.repo.getProject(run.projectId)!;
+    run.toldPages = this.knowledge?.changedSinceRead(project, run.nodeId).filter((p) => !p.told) ?? [];
+    const notes = [
+      ...(outcomes.length ? [decisionsNote(outcomes.map((o) => o.outcome))] : []),
+      ...(run.toldPages.length ? [changedPagesNote(run.toldPages)] : []),
+    ];
+    return { ...ctx, message: [...notes, ctx.message].join('\n\n') };
+  }
+
   private async execute(run: Run, baseCtx: ReplyContext, pending: Pending): Promise<void> {
     const emit = (event: ChatStreamEvent) => this.emit(run, event);
     let failure: ProviderError | null = null;
     let ctx = baseCtx;
 
     try {
-      ctx = await this.prepare(run, baseCtx, pending);
+      ctx = this.withKnowledgeNews(run, await this.prepare(run, baseCtx, pending));
       // Stopped while the files were being prepared: the provider would never see that abort.
       if (run.abort.signal.aborted) throw new Error('Stopped before the model started.');
       for await (const event of this.llm.streamReply(ctx, run.abort.signal)) {
@@ -786,6 +828,11 @@ export class RunManager {
     const saved = hasContent && node
       ? this.repo.addMessage(run.nodeId, 'assistant', run.text, { toolCalls: [...run.toolCalls.values()], model: run.model, forkProposal: run.proposal, sandboxed: ctx.sandbox != null })
       : null;
+
+    if (saved) {
+      this.repo.markTold(run.told);
+      this.repo.markPagesTold(run.nodeId, run.toldPages);
+    }
 
     if (failure) {
       if (failure.kind === 'usage_limit') this.limitReached(failure.resetsAt);

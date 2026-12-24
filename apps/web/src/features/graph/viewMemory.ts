@@ -8,6 +8,8 @@ import type { Viewport } from '@xyflow/react'
 export interface RememberedView {
   viewport: Viewport
   nodeCount: number
+  /** The size of the graph's area then: in another size, what was in its middle stays there. */
+  size?: { width: number; height: number }
 }
 
 const STORAGE_KEY = 'harness.graphViews'

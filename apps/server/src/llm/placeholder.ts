@@ -1,8 +1,9 @@
 import { appendFileSync } from 'node:fs';
 import path from 'node:path';
 import type { BranchResult, ToolCall } from '@harness/shared';
-import { callHarnessTool } from '../tools/harness.ts';
+import { type HarnessToolName, callHarnessTool } from '../tools/harness.ts';
 import { ProviderError } from './errors.ts';
+import { KNOWN_MODELS } from './claude-models.ts';
 import type { LLMProvider, ModelCatalog, ReplyContext, ReplyEvent, TokenUsage } from './provider.ts';
 
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -16,6 +17,8 @@ const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * "[test:shell]" shows a sample shell command with its output (nothing is run).
  * "[test:fork]" proposes branches through the harness MCP server: one per "- " line in the message, else three samples.
  * "[test:ask <node id>]" asks that node through the harness MCP server; "[test:ask]" asks the first node a merge note lists.
+ * "[test:page <title>]" suggests a knowledge base page with the rest of the message as its text; "[test:suggest <page>]" suggests
+ * replacing the message's first "- " line with its second one in that page; "[test:move <from> -> <to>]" suggests a move.
  * It offers Claude's model ids so the pickers can be tried out, and says which one it was asked for.
  */
 export class PlaceholderProvider implements LLMProvider {
@@ -30,14 +33,8 @@ export class PlaceholderProvider implements LLMProvider {
   }
 
   async models(): Promise<ModelCatalog> {
-    const all = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
     return {
-      models: [
-        { id: 'claude-opus-5-5', efforts: [...all] },
-        { id: 'claude-sonnet-5-5', efforts: [...all] },
-        { id: 'claude-fable-5-1', efforts: [...all] },
-        { id: 'claude-haiku-4-5', efforts: [] },
-      ],
+      models: KNOWN_MODELS,
       defaultModel: 'claude-opus-5-5',
       defaultEffort: 'high',
       forkKeepsCache: true,
@@ -85,6 +82,20 @@ export class PlaceholderProvider implements LLMProvider {
       const q = 'What did this conversation find? (placeholder test)';
       yield* this.harnessCall(mcpUrl, 'ask_node', { nodeId, question: q }, q, { id: nodeId, title: '' });
     }
+    const page = /\[test:page ([^\]]+)\]/.exec(question);
+    if (page && mcpUrl) {
+      const content = question.replace(page[0], '').split('\n\n[')[0].trim() || 'Placeholder text.';
+      yield* this.harnessCall(mcpUrl, 'suggest_page', { title: page[1], content, reason: 'Placeholder test of a new page.' }, page[1]);
+    }
+    const suggest = /\[test:suggest ([^\]]+)\]/.exec(question);
+    if (suggest && mcpUrl) {
+      const [old_string = '', new_string = ''] = question.split('\n').filter((l) => l.startsWith('- ')).map((l) => l.slice(2).trim());
+      yield* this.harnessCall(mcpUrl, 'suggest_edit', { page: suggest[1], old_string, new_string, reason: 'Placeholder test of an edit.' }, suggest[1]);
+    }
+    const move = /\[test:move (\S+) -> ([^\]]+)\]/.exec(question);
+    if (move && mcpUrl) {
+      yield* this.harnessCall(mcpUrl, 'suggest_move', { from: move[1], to: move[2], reason: 'Placeholder test of a move.' }, `${move[1]} → ${move[2]}`);
+    }
     if (/search/i.test(question)) {
       // Some text first, then the search, then the rest: the chat shows the search in between.
       yield { type: 'text', text: 'Searching first (placeholder sample).\n\n' };
@@ -112,7 +123,7 @@ export class PlaceholderProvider implements LLMProvider {
   }
 
   /** Call a harness tool for real (over MCP) and show it as a tool row. */
-  private async *harnessCall(url: string, name: 'fork_branches' | 'ask_node', args: Record<string, unknown>, input: string, node?: ToolCall['node']): AsyncIterable<ReplyEvent> {
+  private async *harnessCall(url: string, name: HarnessToolName, args: Record<string, unknown>, input: string, node?: ToolCall['node']): AsyncIterable<ReplyEvent> {
     const call: ToolCall = { id: `${name}-${Date.now()}`, name, input, status: 'running', results: [], ...(node ? { node } : {}) };
     yield { type: 'tool', call };
     try {

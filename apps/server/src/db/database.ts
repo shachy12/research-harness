@@ -155,7 +155,91 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE nodes ADD COLUMN direct INTEGER NOT NULL DEFAULT 0;
   `,
+  // 18: the knowledge base. The pages are files (knowledge.ts); this holds the changes the model
+  // suggested (see Suggestion). `told`: the suggesting node's model has heard what the user decided.
+  `
+  CREATE TABLE suggestions (
+    seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+    id         TEXT NOT NULL UNIQUE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    node_id    TEXT REFERENCES nodes(id) ON DELETE SET NULL,
+    kind       TEXT NOT NULL CHECK (kind IN ('edit', 'page')),
+    page       TEXT,
+    title      TEXT,
+    old_text   TEXT,
+    new_text   TEXT NOT NULL,
+    reason     TEXT NOT NULL,
+    status     TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'rejected')),
+    outcome    TEXT,
+    untrusted  INTEGER NOT NULL DEFAULT 0,
+    told       INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    decided_at TEXT
+  );
+  CREATE INDEX suggestions_by_project ON suggestions(project_id, status);
+  `,
+  // 19: which version (a hash) of each knowledge base page a node has seen, so its model can be
+  // told when the page changed since. `told_version`: the version it was last told about.
+  `
+  CREATE TABLE page_reads (
+    node_id      TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    page         TEXT NOT NULL,
+    version      TEXT NOT NULL,
+    told_version TEXT,
+    read_at      TEXT NOT NULL,
+    PRIMARY KEY (node_id, page)
+  );
+  `,
+  // 20: suggestions can also move pages and folders and make folders (other kinds than the table
+  // allowed), and a new page goes in a folder instead of under a page (`attacks.md` → `attacks`,
+  // where such pages have always been).
+  `
+  CREATE TABLE suggestions_new (
+    seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+    id         TEXT NOT NULL UNIQUE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    node_id    TEXT REFERENCES nodes(id) ON DELETE SET NULL,
+    kind       TEXT NOT NULL,
+    page       TEXT,
+    title      TEXT,
+    old_text   TEXT,
+    new_text   TEXT NOT NULL,
+    reason     TEXT NOT NULL,
+    status     TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'rejected')),
+    outcome    TEXT,
+    untrusted  INTEGER NOT NULL DEFAULT 0,
+    told       INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    decided_at TEXT
+  );
+  INSERT INTO suggestions_new (seq, id, project_id, node_id, kind, page, title, old_text, new_text, reason, status, outcome, untrusted, told, created_at, decided_at)
+    SELECT seq, id, project_id, node_id, kind,
+      CASE WHEN kind = 'page' AND page LIKE '%.md' THEN substr(page, 1, length(page) - 3) ELSE page END,
+      title, old_text, new_text, reason, status, outcome, untrusted, told, created_at, decided_at FROM suggestions;
+  DROP TABLE suggestions;
+  ALTER TABLE suggestions_new RENAME TO suggestions;
+  CREATE INDEX suggestions_by_project ON suggestions(project_id, status);
+  `,
 ];
+
+/**
+ * What migrations 17 and 18 create. A database that ran an unmerged branch may carry a version
+ * number that branch used for something else (remote hosts did, with 17 and 18), so the real
+ * migration was skipped: these are looked for, and the migration runs if its change isn't there.
+ * Only for migrations that just add something: running them late loses nothing.
+ */
+const CHECKED: { version: number; table: string; column: string }[] = [
+  { version: 17, table: 'nodes', column: 'direct' },
+  { version: 18, table: 'suggestions', column: 'id' },
+];
+
+/** Migrations up to the database's version whose change is missing from it. */
+function skippedMigrations(db: DatabaseSync, version: number): number[] {
+  return CHECKED
+    .filter((c) => c.version <= version)
+    .filter((c) => !db.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?').get(c.table, c.column))
+    .map((c) => c.version);
+}
 
 /** Where backups of a database file go: `backups/` next to it. */
 export const backupDirOf = (file: string) => path.join(path.dirname(file), 'backups');
@@ -170,9 +254,14 @@ export function openDatabase(file: string, migrations: string[] = MIGRATIONS): D
   db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;');
 
   const { user_version: version } = db.prepare('PRAGMA user_version').get() as { user_version: number };
-  if (file !== ':memory:' && version > 0 && version < migrations.length) {
-    const backup = backupDatabase(db, backupDirOf(file), `before-migration-v${version + 1}`);
+  const skipped = skippedMigrations(db, version);
+  if (file !== ':memory:' && version > 0 && (version < migrations.length || skipped.length > 0)) {
+    const backup = backupDatabase(db, backupDirOf(file), `before-migration-v${skipped[0] ?? version + 1}`);
     console.log(`database backed up before migrating: ${backup}`);
+  }
+  for (const v of skipped) {
+    console.log(`migration ${v} was skipped in this database (its number was used by something else): running it now`);
+    transaction(db, () => db.exec(migrations[v - 1]));
   }
   for (let i = version; i < migrations.length; i++) {
     transaction(db, () => {

@@ -1,5 +1,5 @@
 import type { ToolCall } from '@harness/shared'
-import { CircleAlertIcon, FilePenIcon, FilePlusIcon, FileSearchIcon, FileTextIcon, FolderSearchIcon, GitForkIcon, GlobeIcon, LoaderIcon, MessageCircleQuestionMarkIcon, SearchIcon, TerminalIcon } from 'lucide-react'
+import { BookOpenIcon, BookPlusIcon, CircleAlertIcon, FilePenIcon, FilePlusIcon, FileSearchIcon, FileTextIcon, FolderInputIcon, FolderPlusIcon, FolderSearchIcon, GitForkIcon, GlobeIcon, LoaderIcon, MessageCircleQuestionMarkIcon, SearchIcon, TerminalIcon } from 'lucide-react'
 import { Markdown } from './Markdown'
 
 const LABEL: Record<string, { icon: typeof SearchIcon; running: string; done: string }> = {
@@ -13,6 +13,12 @@ const LABEL: Record<string, { icon: typeof SearchIcon; running: string; done: st
   shell: { icon: TerminalIcon, running: 'Running', done: 'Ran' },
   fork_branches: { icon: GitForkIcon, running: 'Proposing branches', done: 'Proposed branches' },
   ask_node: { icon: MessageCircleQuestionMarkIcon, running: 'Asking', done: 'Asked' },
+  list_pages: { icon: BookOpenIcon, running: 'Looking at the knowledge base', done: 'Looked at the knowledge base' },
+  read_page: { icon: BookOpenIcon, running: 'Reading page', done: 'Read page' },
+  suggest_edit: { icon: BookPlusIcon, running: 'Suggesting an edit to', done: 'Suggested an edit to' },
+  suggest_page: { icon: BookPlusIcon, running: 'Suggesting page', done: 'Suggested page' },
+  suggest_move: { icon: FolderInputIcon, running: 'Suggesting to move', done: 'Suggested to move' },
+  suggest_folder: { icon: FolderPlusIcon, running: 'Suggesting folder', done: 'Suggested folder' },
 }
 
 /** Tools that act on one local file. */

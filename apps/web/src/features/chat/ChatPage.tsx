@@ -1,8 +1,9 @@
 import { type Attachment, type DagNode, type FolderHolder, type ForkProposal, type NodeDetail, type NodeSummary, formatElapsed, toolActivity } from '@harness/shared'
-import { CodeXmlIcon, PencilIcon, Trash2Icon } from 'lucide-react'
+import { BookPlusIcon, CodeXmlIcon, PencilIcon, Trash2Icon } from 'lucide-react'
 import { Fragment, Suspense, lazy, useEffect, useEffectEvent, useState } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
+import { Link, useNavigate, useSearchParams } from 'react-router'
 import { useGraph, useNodeChanges, useNodeDetail, useOpenInEditor, useReloadFiles, useRetry, useSetDone } from '@/api/queries'
+import { usePlaces } from '@/app/places'
 import { CompactChip, DirectChip, MergeChip, StatusChip } from '@/components/StatusChip'
 import { UsageBanner } from '@/components/UsageBanner'
 import { activityOf } from '@/lib/activity'
@@ -37,10 +38,20 @@ import { type StreamError, useChatStream } from './useChatStream'
 // The Files view (and the code viewer it brings) loads the first time it is opened.
 const FilesView = lazy(() => import('@/features/files/FilesView').then((m) => ({ default: m.FilesView })))
 
+type View = 'chat' | 'files'
+const VIEWS: { id: View; label: string }[] = [
+  { id: 'chat', label: 'Chat' },
+  { id: 'files', label: 'Files' },
+]
+
+/** What "Update knowledge" sends. The tools' own descriptions say how to write suggestions. */
+const UPDATE_KNOWLEDGE =
+  'Go over what this conversation has settled and suggest updates to the knowledge base (with suggest_edit and suggest_page): only what is worth remembering and is not there yet, ' +
+  'including what we ruled out. If there is nothing new, say so. Then tell me in a sentence or two what you suggested.'
+
 /** One component instance per node, so streaming state never leaks between nodes. */
-export function ChatPage() {
-  const { projectId, nodeId } = useParams()
-  return <ChatView key={nodeId} projectId={projectId!} nodeId={nodeId!} />
+export function ChatPane(props: { projectId: string; nodeId: string }) {
+  return <ChatView key={props.nodeId} {...props} />
 }
 
 /**
@@ -53,7 +64,8 @@ function ChatView({ projectId, nodeId }: { projectId: string; nodeId: string }) 
   const detail = useNodeDetail(nodeId)
   const graph = useGraph(projectId)
   const navigate = useNavigate()
-  const graphUrl = `/projects/${projectId}`
+  const places = usePlaces(projectId)
+  const graphUrl = places.graph
   const [dialog, setDialog] = useState<DialogKind>(null)
   const selection = useListSelectionState()
   const hasSelection = selection.items.length > 0
@@ -63,18 +75,19 @@ function ChatView({ projectId, nodeId }: { projectId: string; nodeId: string }) 
   const [working, setWorking] = useState(false)
 
   // Chat or Files, and the file shown, live in the URL (?view=files&file=…): a reload or the back
-  // button keeps them. Once opened, both views stay mounted and the hidden one is only made
+  // button keeps them. Once opened, the views stay mounted and the hidden ones are only made
   // invisible, so switching back finds each as it was (scroll positions, open folders, the file).
   const [params, setParams] = useSearchParams()
-  const showFiles = params.get('view') === 'files'
+  const view: View = VIEWS.find((v) => v.id === params.get('view'))?.id ?? 'chat'
+  const showFiles = view === 'files'
   const file = params.get('file')
   const [filesOpened, setFilesOpened] = useState(showFiles)
   if (showFiles && !filesOpened) setFilesOpened(true)
-  const setView = (files: boolean) =>
+  const setView = (to: View) =>
     setParams((p) => {
       const next = new URLSearchParams(p)
-      if (files) next.set('view', 'files')
-      else next.delete('view')
+      if (to === 'chat') next.delete('view')
+      else next.set('view', to)
       return next
     })
   const selectFile = (path: string) =>
@@ -88,15 +101,15 @@ function ChatView({ projectId, nodeId }: { projectId: string; nodeId: string }) 
   // (dialogs, and the viewer's search box, handle their own Esc first).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || dialog || e.defaultPrevented) return
-      if (showFiles) setView(false)
+      if (e.key !== 'Escape' || dialog || e.defaultPrevented || !places.shown) return
+      if (view !== 'chat') setView('chat')
       else if (hasSelection) selection.clear()
       else navigate(graphUrl)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `selection` and `setView` are rebuilt every render
-  }, [navigate, graphUrl, dialog, hasSelection, showFiles])
+  }, [navigate, graphUrl, dialog, hasSelection, view, places.shown])
 
   if (detail.isError) {
     return (
@@ -123,26 +136,24 @@ function ChatView({ projectId, nodeId }: { projectId: string; nodeId: string }) 
   return (
     <div className="flex h-full flex-col">
       <div className="flex items-center gap-3 border-b px-4 py-2">
-        <Button variant="outline" size="sm" nativeButton={false} render={<Link to={graphUrl} />}>
-          ← Graph
-        </Button>
+        <Button variant="outline" size="sm" nativeButton={false} render={<Link to={graphUrl} />}>← Graph</Button>
         <Breadcrumb node={node} nodes={graph.data?.nodes ?? []} projectId={projectId} />
         <div className="ml-auto flex shrink-0 items-center gap-2">
           <div className="flex overflow-hidden rounded-lg border text-sm" role="group" aria-label="View">
-            {([false, true] as const).map((files) => (
+            {VIEWS.map(({ id, label }) => (
               <button
-                key={String(files)}
+                key={id}
                 type="button"
-                aria-pressed={showFiles === files}
-                className={cn('px-3 py-1', showFiles === files ? 'bg-muted font-medium' : 'text-muted-foreground hover:bg-muted/60')}
+                aria-pressed={view === id}
+                className={cn('px-3 py-1', view === id ? 'bg-muted font-medium' : 'text-muted-foreground hover:bg-muted/60')}
                 onClick={() => {
                   // The copy may have changed since the Files view last loaded (a reply editing, or by hand).
-                  if (files) void reloadFiles(node.id)
-                  setView(files)
+                  if (id === 'files') void reloadFiles(node.id)
+                  setView(id)
                 }}
               >
-                {files ? 'Files' : 'Chat'}
-                {files && <FilesChangedCount node={node} version={filesVersion} />}
+                {label}
+                {id === 'files' && <FilesChangedCount node={node} version={filesVersion} />}
               </button>
             ))}
           </div>
@@ -160,7 +171,7 @@ function ChatView({ projectId, nodeId }: { projectId: string; nodeId: string }) 
 
       <div className="relative flex min-h-0 flex-1 flex-col">
         <ListSelectionContext value={selection}>
-          <Conversation key={node.id} detail={detail.data} onDialog={setDialog} hidden={showFiles} onWorking={setWorking} />
+          <Conversation key={node.id} detail={detail.data} onDialog={setDialog} hidden={view !== 'chat' || !places.shown} onWorking={setWorking} />
         </ListSelectionContext>
         {filesOpened && (
           <div className={cn('absolute inset-0 flex flex-col bg-background', !showFiles && 'invisible')}>
@@ -192,6 +203,7 @@ function ChatView({ projectId, nodeId }: { projectId: string; nodeId: string }) 
           }
           proposal={typeof dialog === 'object' ? dialog : undefined}
           untrusted={detail.data.untrusted}
+          onForked={() => navigate(graphUrl)}
           onClose={() => setDialog(null)}
         />
       )}
@@ -209,7 +221,7 @@ function ChatView({ projectId, nodeId }: { projectId: string; nodeId: string }) 
   )
 }
 
-/** `hidden`: the Files view covers it (kept mounted, so its scroll position and stream stay). */
+/** `hidden`: the Files or Knowledge view covers it (kept mounted, so its scroll position and stream stay). */
 /**
  * How many files the node changes, on the Files button. The live count once the changes are loaded
  * (the chat's changes panel and the Files view load them, also during a reply); before that the
@@ -457,6 +469,19 @@ function Conversation({ detail, onDialog, hidden, onWorking }: {
               <Button
                 variant="outline"
                 size="sm"
+                disabled={working || folderBusy !== null || node.sandboxed || (messages.length === 0 && inherited.length === 0)}
+                title={node.sandboxed
+                  ? 'Not available in the sandbox: it has no access to the knowledge base tools'
+                  : 'Ask the model to suggest what this conversation settled for the knowledge base. You review each suggestion.'}
+                onClick={() => void send(UPDATE_KNOWLEDGE)}
+              >
+                <BookPlusIcon /> Update knowledge
+              </Button>
+            )}
+            {canWrite && (
+              <Button
+                variant="outline"
+                size="sm"
                 aria-pressed={done}
                 className={done ? 'border-done/70 bg-done-soft text-done hover:bg-done-soft/70 hover:text-done' : undefined}
                 title={done ? 'Marked done. Click to unmark; sending a message unmarks it too.' : 'Mark this node done (a green marker on the graph). Sending a message later unmarks it.'}
@@ -655,6 +680,7 @@ function CompactProgress({ compacting, retrying, retryError, onRetry }: {
 /** Where branches were forked off: they inherit the conversation above this line, not what follows. */
 function ForkMarker({ projectId, childIds }: { projectId: string; childIds: string[] }) {
   const graph = useGraph(projectId)
+  const places = usePlaces(projectId)
   const titles = new Map(graph.data?.nodes.map((n) => [n.id, n.title]))
   return (
     <div className="flex items-center gap-2 text-xs text-muted-foreground" role="note">
@@ -664,7 +690,7 @@ function ForkMarker({ projectId, childIds }: { projectId: string; childIds: stri
         {childIds.map((id, i) => (
           <Fragment key={id}>
             {i > 0 && ', '}
-            <Link className="text-primary underline underline-offset-2" to={`/projects/${projectId}/nodes/${id}`}>
+            <Link className="text-primary underline underline-offset-2" to={places.node(id)}>
               {titles.get(id) ?? 'branch'}
             </Link>
           </Fragment>
@@ -677,6 +703,7 @@ function ForkMarker({ projectId, childIds }: { projectId: string; childIds: stri
 
 /** Ancestors through first parents; a merge node shows its merged branches instead. */
 function Breadcrumb({ node, nodes, projectId }: { node: DagNode; nodes: NodeSummary[]; projectId: string }) {
+  const places = usePlaces(projectId)
   const byId = new Map(nodes.map((n) => [n.id, n]))
   const path: DagNode[] = []
   let current: DagNode | undefined = node
@@ -686,7 +713,7 @@ function Breadcrumb({ node, nodes, projectId }: { node: DagNode; nodes: NodeSumm
   }
   const top = path[0]
   const link = (n: DagNode) => (
-    <Link className="text-primary hover:underline" to={`/projects/${projectId}/nodes/${n.id}`}>{n.title}</Link>
+    <Link className="max-w-full truncate text-primary hover:underline" title={n.title} to={places.node(n.id)}>{n.title}</Link>
   )
 
   return (
@@ -703,7 +730,7 @@ function Breadcrumb({ node, nodes, projectId }: { node: DagNode; nodes: NodeSumm
       {path.map((n, i) => (
         <Fragment key={n.id}>
           {i > 0 && <span>›</span>}
-          {i === path.length - 1 ? <span className="text-foreground">{n.title}</span> : link(n)}
+          {i === path.length - 1 ? <span className="max-w-full truncate text-foreground" title={n.title}>{n.title}</span> : link(n)}
         </Fragment>
       ))}
     </nav>

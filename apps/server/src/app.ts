@@ -5,6 +5,8 @@ import type { Repository } from './db/repository.ts';
 import type { LLMProvider, ModelCatalog } from './llm/index.ts';
 import { classifyError } from './llm/errors.ts';
 import { HttpError } from './routes/errors.ts';
+import { Knowledge } from './knowledge.ts';
+import { knowledgeRoutes } from './routes/knowledge.ts';
 import { nodeRoutes } from './routes/nodes.ts';
 import { projectRoutes } from './routes/projects.ts';
 import { RunManager } from './runs.ts';
@@ -45,6 +47,7 @@ export interface AppDeps {
 export interface RouteDeps extends AppDeps {
   runs: RunManager;
   worktrees: Worktrees;
+  knowledge: Knowledge;
   pickFolder: typeof pickFolder;
   openInEditor: OpenInEditor;
   /** Throws a 400 unless the provider offers this model and the model takes this effort (null: default). */
@@ -85,16 +88,19 @@ export function createApp(deps: AppDeps) {
     const url = `${deps.serverUrl}/api/mcp/${nodeId}`;
     return chargeTo && chargeTo !== nodeId ? `${url}?for=${chargeTo}` : url;
   };
+  const knowledge = new Knowledge(deps.repo, deps.workspaces);
   const runs = new RunManager(deps.repo, deps.llm, deps.workspaces, worktrees, {
     mcpUrl,
     askLimit: deps.askLimit,
     approvalTimeoutMs: deps.askApprovalTimeoutMs,
     sandbox: deps.sandbox,
+    knowledge,
   });
-  const tools = new HarnessTools({ repo: deps.repo, llm: deps.llm, runs, workspaces: deps.workspaces, mcpUrl });
+  const tools = new HarnessTools({ repo: deps.repo, llm: deps.llm, runs, workspaces: deps.workspaces, knowledge, mcpUrl });
   const routeDeps: RouteDeps = {
     ...deps,
     worktrees,
+    knowledge,
     runs,
     pickFolder: deps.pickFolder ?? pickFolder,
     openInEditor: deps.openInEditor ?? openInEditor,
@@ -124,6 +130,7 @@ export function createApp(deps: AppDeps) {
       return c.json({ ok: true });
     })
     .route('/projects', projectRoutes(routeDeps))
+    .route('/projects', knowledgeRoutes(routeDeps))
     .route('/nodes', nodeRoutes(routeDeps))
     .route('/system', systemRoutes(routeDeps))
     .route('/mcp', harnessMcpRoutes(tools, (id) => deps.repo.getNode(id) !== null));

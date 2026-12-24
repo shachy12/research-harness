@@ -161,6 +161,45 @@ export const askDecisionSchema = z.object({
   allow: z.boolean(),
 });
 
+/** Longest knowledge base page (characters). */
+export const MAX_PAGE_CHARS = 500_000;
+
+/** Save a page the user edited. `base`: the text they started from (a page changed since is refused). */
+export const savePageSchema = z.object({
+  path: z.string().min(1).max(500),
+  content: z.string().max(MAX_PAGE_CHARS),
+  base: z.string().max(MAX_PAGE_CHARS),
+});
+
+/** A new page in a folder ('' = top level; made if it doesn't exist). */
+export const newPageSchema = z.object({
+  title: z.string().trim().min(1).max(120),
+  folder: z.string().max(500).default(''),
+});
+
+/** A new folder in another one ('' = top level). */
+export const newFolderSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  folder: z.string().max(500).default(''),
+});
+
+/**
+ * Move and/or rename a page or a folder (`from`: its path). `folder`: the folder it goes in;
+ * `name`: a page's title or a folder's name. Left out: as it is.
+ */
+export const movePageSchema = z.object({
+  from: z.string().min(1).max(500),
+  folder: z.string().max(500).optional(),
+  name: z.string().trim().min(1).max(120).optional(),
+});
+
+/** Accept a suggestion, optionally with the user's own wording in place of the suggested text. */
+export const acceptSuggestionSchema = z.object({
+  newText: z.string().max(MAX_PAGE_CHARS).optional(),
+  /** For an edit: what `newText` replaces, when that is more than the suggestion's own text (the whole blocks it is in). */
+  oldText: z.string().max(MAX_PAGE_CHARS).optional(),
+});
+
 export const mergePreviewSchema = z.object({
   parentIds: z.array(z.string().min(1)).min(2),
 });

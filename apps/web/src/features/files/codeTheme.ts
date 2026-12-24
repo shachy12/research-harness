@@ -40,6 +40,9 @@ const theme = EditorView.theme({
 
 export const codeTheme: Extension = [theme, syntaxHighlighting(highlight)]
 
+/** The same colours for code blocks in the page editor, which has its own look around them. */
+export const editorCodeTheme: Extension = syntaxHighlighting(highlight)
+
 /**
  * BibTeX, which CodeMirror's language list doesn't have: entry types (`@article`), field names,
  * and values in braces or quotes.

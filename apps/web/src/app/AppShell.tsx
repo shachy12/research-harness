@@ -6,7 +6,7 @@ import { ProjectSidebar } from '@/features/projects/ProjectSidebar'
 import { rememberProject } from '@/features/projects/lastProject'
 import { UpdateNotice } from './UpdateNotice'
 
-// App layout: [projects sidebar] + [main view: a project's graph or a node's chat].
+// App layout: [projects sidebar] + [the project's tabs: graph (or a chat) and knowledge base].
 export function AppShell() {
   const health = useServerHealth()
   const status = health.isPending ? 'Connecting…' : health.data ? health.data.model : 'Server not reachable'
@@ -40,7 +40,8 @@ export function AppShell() {
             {status}
           </span>
         </header>
-        <main className="min-h-0 flex-1">
+        {/* Clipped, not hidden (which can still be scrolled): a tab not shown yet waits below the window. */}
+        <main className="min-h-0 flex-1 overflow-clip">
           <Outlet />
         </main>
       </div>
