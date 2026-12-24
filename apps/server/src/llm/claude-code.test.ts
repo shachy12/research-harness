@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { SessionPlan } from '../dag/session.ts';
 import { ClaudeCodeProvider, absoluteRule, cliEnv, findClaudeExecutable, mapEvent, newTurnState, parseSearchLinks, toolArgs } from './claude-code.ts';
+import { KNOWN_MODELS } from './claude-models.ts';
 import type { ReplyContext, ReplyEvent } from './provider.ts';
 
 const FAKE_CLI = path.join(import.meta.dirname, 'fake-claude.mjs');
@@ -178,7 +179,7 @@ describe('ClaudeCodeProvider', () => {
   it('offers HARNESS_MODELS ids and the default model next to the built-in ones, once each', async () => {
     const p = new ClaudeCodeProvider({ command: 'x', model: 'bedrock-a', effort: 'low', extraModels: ['bedrock-b', 'bedrock-a', 'claude-opus-5-5'] });
     const ids = (await p.models()).models.map((m) => m.id);
-    expect(ids).toEqual(['bedrock-a', 'bedrock-b', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-1', 'claude-haiku-4-5']);
+    expect(ids).toEqual(['bedrock-a', 'bedrock-b', ...KNOWN_MODELS.map((m) => m.id)]);
   });
 
   it('passes the environment through unchanged by default', () => {
@@ -244,6 +245,25 @@ describe('ClaudeCodeProvider', () => {
     const events = await collect(provider.streamReply(ctx('ok', NEW), signal));
     expect(replyText(events)).toBe('echo: ok');
     expect(log().filter((e) => e.argv)).toHaveLength(2);
+  });
+
+  it("shows the CLI's own reason when a run fails before the model answers", async () => {
+    await expect(collect(provider.streamReply(ctx('no-session', NEW), new AbortController().signal))).rejects.toThrow('No conversation found');
+  });
+
+  it('knows which sessions Claude Code still has', () => {
+    const before = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = dir;
+    try {
+      const id = fakeSessionId('new');
+      expect(provider.hasSession(id, dir)).toBe(false);
+      mkdirSync(path.join(dir, 'projects', 'x'), { recursive: true });
+      writeFileSync(path.join(dir, 'projects', 'x', `${id}.jsonl`), '{}');
+      expect(provider.hasSession(id, dir)).toBe(true);
+    } finally {
+      if (before === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = before;
+    }
   });
 
   it('explains a reached usage limit, with its reset time, and starts fresh next time', async () => {

@@ -1,7 +1,6 @@
 import { type Attachment, type DagNode, type ForkProposal, type ModelsResponse, titleFromPrompt } from '@harness/shared'
 import { XIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router'
 import { useFork, useGraph, useModels } from '@/api/queries'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -70,7 +69,7 @@ function initialBranches(settings: ModelSettings, items?: ForkItem[], proposal?:
  * With `proposal` (branches the model proposed with its fork_branches tool) the fields start with
  * the proposed messages and titles, for the user to edit before starting them.
  */
-export function ForkDialog({ node, inheritedTokens, existingBranches, items, proposal, untrusted = false, onClose }: {
+export function ForkDialog({ node, inheritedTokens, existingBranches, items, proposal, untrusted = false, onForked, onClose }: {
   node: DagNode
   inheritedTokens: number
   /** The node's context has replies written in the sandbox (`NodeDetail.untrusted`). */
@@ -79,6 +78,8 @@ export function ForkDialog({ node, inheritedTokens, existingBranches, items, pro
   existingBranches: number
   items?: ForkItem[]
   proposal?: ForkProposal
+  /** The branches exist and are starting. */
+  onForked: () => void
   onClose: () => void
 }) {
   const [instruction, setInstruction] = useState('')
@@ -90,7 +91,6 @@ export function ForkDialog({ node, inheritedTokens, existingBranches, items, pro
   const [sandboxed, setSandboxed] = useState(node.sandboxed)
   const fork = useFork()
   const catalog = useModels().data
-  const navigate = useNavigate()
 
   const promptOf = (b: Branch) => b.edited ?? (b.item ? composeBranchPrompt(instruction, b.item.text) : '')
   const update = (id: number, change: Partial<Branch>) =>
@@ -120,7 +120,7 @@ export function ForkDialog({ node, inheritedTokens, existingBranches, items, pro
           ...(b.settings.model !== node.model || b.settings.effort !== node.effort ? b.settings : {}),
         })),
       },
-      { onSuccess: () => navigate(`/projects/${node.projectId}`) },
+      { onSuccess: onForked },
     )
   }
 

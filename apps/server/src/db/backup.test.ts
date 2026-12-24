@@ -28,6 +28,26 @@ describe('backups', () => {
     expect(projectNames(copy)).toEqual(['My paper']);
   });
 
+  it('runs a migration whose number an unmerged branch had used for something else', () => {
+    for (const taken of [17, 18]) {
+      const file = path.join(dir, `taken-${taken}.db`);
+      const branch = openDatabase(file, [...MIGRATIONS.slice(0, taken - 1), 'CREATE TABLE hosts (id TEXT PRIMARY KEY)']);
+      branch.prepare("INSERT INTO projects (id, name, created_at) VALUES ('p', 'Paper A', 'now')").run();
+      branch.close();
+
+      const before = listBackups(backupDirOf(file)).length;
+      const db = openDatabase(file);
+      const repo = new Repository(db);
+      expect(repo.createNode({ projectId: 'p', title: 'T', parentIds: [], direct: true }).direct).toBe(true);
+      expect(repo.pendingSuggestions('p')).toEqual([]);
+      expect(db.prepare('SELECT * FROM hosts').all()).toEqual([]); // the branch's own table stays
+      db.close();
+      expect(listBackups(backupDirOf(file))).toHaveLength(before + 1);
+      openDatabase(file).close(); // nothing left to do, so no other backup
+      expect(listBackups(backupDirOf(file))).toHaveLength(before + 1);
+    }
+  });
+
   it('backs up an existing database before migrating it', () => {
     const file = path.join(dir, 'harness.db');
     // An "old" database: only the first migration has run, and it holds research.

@@ -8,11 +8,13 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
+  useStore,
 } from '@xyflow/react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { useGraph, useRefreshAll } from '@/api/queries'
 import { api } from '@/api/client'
+import { usePlaces } from '@/app/places'
 import { UsageBanner } from '@/components/UsageBanner'
 import { Button } from '@/components/ui/button'
 import { FoldVerticalIcon, PlusIcon, RotateCcwIcon, Trash2Icon, UnfoldVerticalIcon } from 'lucide-react'
@@ -45,6 +47,7 @@ export function GraphPage() {
 function GraphView({ projectId }: { projectId: string }) {
   const graph = useGraph(projectId)
   const navigate = useNavigate()
+  const places = usePlaces(projectId)
   const selection = useMergeSelection()
   const [shake, setShake] = useState<{ id: string; key: number } | null>(null)
   const [hint, setHint] = useState<string | null>(null)
@@ -56,6 +59,9 @@ function GraphView({ projectId }: { projectId: string }) {
   const deleted = graph.data?.deleted ?? []
   const [retrying, setRetrying] = useState(false)
   const flow = useReactFlow()
+  const width = useStore((s) => s.width)
+  const height = useStore((s) => s.height)
+  const size = useRef(rememberedView(projectId)?.size)
   const refresh = useRefreshAll()
   const [newRootOpen, setNewRootOpen] = useState(false)
 
@@ -100,6 +106,19 @@ function GraphView({ projectId }: { projectId: string }) {
   }
 
   // Fit the view the first time, and whenever the number of nodes changed since the last visit.
+  // When the graph's area changes (the tabs, the window), what was in its middle stays there.
+  useEffect(() => {
+    if (!width || !height) return // not measured yet
+    const before = size.current
+    size.current = { width, height }
+    if (!before) return
+    const { x, y, zoom } = flow.getViewport()
+    const viewport = { x: x + (width - before.width) / 2, y: y + (height - before.height) / 2, zoom }
+    void flow.setViewport(viewport)
+    const remembered = rememberedView(projectId)
+    if (remembered) rememberView(projectId, { ...remembered, viewport, size: size.current })
+  }, [flow, width, height, projectId])
+
   // Each project's pan/zoom is remembered (viewMemory), so returning to it keeps the view; new or
   // removed nodes (a fork, a merge, a delete) trigger a re-fit.
   const memory = rememberedView(projectId)
@@ -110,7 +129,7 @@ function GraphView({ projectId }: { projectId: string }) {
       const nodeCount = nodes.length
       requestAnimationFrame(async () => {
         await flow.fitView({ padding: 0.2, maxZoom: 1, duration: remembered ? 300 : 0 })
-        rememberView(projectId, { viewport: flow.getViewport(), nodeCount })
+        rememberView(projectId, { viewport: flow.getViewport(), nodeCount, size: size.current })
       })
     }
   }, [graph.data, nodes.length, projectId, flow])
@@ -137,7 +156,7 @@ function GraphView({ projectId }: { projectId: string }) {
         onNodeClick={(_, node) => {
           // A stub shows the done branches it stands for again.
           if (node.type === 'stub') folds.unfoldBranches([(node as StubNode).data.stub.parentId])
-          else navigate(`/projects/${projectId}/nodes/${node.id}`)
+          else navigate(places.node(node.id))
         }}
         onNodeContextMenu={(event, node) => {
           event.preventDefault()
@@ -151,7 +170,7 @@ function GraphView({ projectId }: { projectId: string }) {
           }
         }}
         onPaneContextMenu={(event) => event.preventDefault()}
-        onMoveEnd={(_, viewport) => rememberView(projectId, { viewport, nodeCount: nodes.length })}
+        onMoveEnd={(_, viewport) => rememberView(projectId, { viewport, nodeCount: nodes.length, size: size.current })}
       >
         <Background gap={20} size={1.2} color="var(--edge)" />
         <Controls showInteractive={false} position="top-right" />
@@ -171,18 +190,18 @@ function GraphView({ projectId }: { projectId: string }) {
         )}
         <Panel position="top-left" className="flex flex-col items-start gap-2">
           <div className="pointer-events-none flex flex-col gap-1 rounded-lg border bg-card px-3 py-2 text-xs text-muted-foreground">
-          <span className="flex items-center gap-2">
-            <svg width="26" height="8" aria-hidden="true"><line x1="0" y1="4" x2="26" y2="4" stroke="var(--edge)" strokeWidth="2" /></svg>
-            inherits full context
-          </span>
-          <span className="flex items-center gap-2">
-            <svg width="26" height="8" aria-hidden="true"><line x1="0" y1="4" x2="26" y2="4" stroke="var(--status-merge)" strokeWidth="2" strokeDasharray="5 4" /></svg>
-            passes only its result
-          </span>
-          <span className="flex items-center gap-2">
-            <svg width="26" height="8" aria-hidden="true"><line x1="0" y1="4" x2="26" y2="4" stroke="var(--edge)" strokeWidth="2" strokeDasharray="2 3" /></svg>
-            starts from a compact
-          </span>
+            <span className="flex items-center gap-2">
+              <svg width="26" height="8" aria-hidden="true"><line x1="0" y1="4" x2="26" y2="4" stroke="var(--edge)" strokeWidth="2" /></svg>
+              inherits full context
+            </span>
+            <span className="flex items-center gap-2">
+              <svg width="26" height="8" aria-hidden="true"><line x1="0" y1="4" x2="26" y2="4" stroke="var(--status-merge)" strokeWidth="2" strokeDasharray="5 4" /></svg>
+              passes only its result
+            </span>
+            <span className="flex items-center gap-2">
+              <svg width="26" height="8" aria-hidden="true"><line x1="0" y1="4" x2="26" y2="4" stroke="var(--edge)" strokeWidth="2" strokeDasharray="2 3" /></svg>
+              starts from a compact
+            </span>
           </div>
           <Button
             variant="outline"
@@ -253,7 +272,8 @@ function GraphView({ projectId }: { projectId: string }) {
           onDone={() => {
             selection.clear()
             setHint(null)
-            forgetView(projectId) // re-fit the view to the new, single root
+            // Re-fit the view to the new, single root.
+            forgetView(projectId)
           }}
           onClose={() => setResetOpen(false)}
         />

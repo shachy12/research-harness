@@ -229,7 +229,8 @@ export interface ToolCall {
   id: string;
   /**
    * 'web_search', 'web_fetch', 'read_file', 'find_files', 'search_files', 'edit_file', 'write_file',
-   * 'shell', or the harness tools 'fork_branches' and 'ask_node'.
+   * 'shell', or the harness tools 'fork_branches', 'ask_node', 'list_pages', 'read_page',
+   * 'suggest_edit', 'suggest_page', 'suggest_move' and 'suggest_folder'.
    */
   name: string;
   /** The search query, URL, file path, search pattern, shell command, or the question asked of a node. */
@@ -333,7 +334,64 @@ export interface GraphResponse {
   nodes: NodeSummary[];
   /** Deleted nodes of the project, most recent first. */
   deleted: DeletedNode[];
+  /** Suggested knowledge base changes waiting for the user. */
+  pendingSuggestions: number;
   usage: UsageLimit | null;
+}
+
+/**
+ * A change to the project's knowledge base that the model suggested (suggest_edit, suggest_page, suggest_move, suggest_folder).
+ * Nothing changes until the user accepts it.
+ */
+export interface Suggestion {
+  id: string;
+  projectId: string;
+  /** The node that suggested it (null: it no longer exists). */
+  nodeId: string | null;
+  kind: 'edit' | 'page' | 'move' | 'folder';
+  /** An edit's page; the folder a new page goes in (null: top level); the page or folder to move; the new folder. */
+  page: string | null;
+  /** A new page's title, or the new title of a page that is renamed (null: it keeps its title). */
+  title: string | null;
+  /** The text an edit replaces, exactly as in the page. */
+  oldText: string | null;
+  /** The replacement; a new page's content (without its title); where to move to. Empty for a folder. */
+  newText: string;
+  reason: string;
+  status: 'pending' | 'accepted' | 'rejected';
+  /** The suggesting conversation had replies written in the sandbox, so it may carry untrusted instructions. */
+  untrusted: boolean;
+  createdAt: string;
+}
+
+/** A pending suggestion as the knowledge view shows it. */
+export interface SuggestionView extends Suggestion {
+  nodeTitle: string | null;
+  /** It no longer fits the pages (an edit's text is gone, a place to move to is taken): it can only be dismissed. */
+  outdated: boolean;
+}
+
+/** A page of the knowledge base: a Markdown file. */
+export interface KnowledgePage {
+  /** Relative to the knowledge folder, with forward slashes: `attacks.md`, `attacks/isd.md`. */
+  path: string;
+  /** Its first heading, else its file name. */
+  title: string;
+}
+
+/** GET /api/projects/:id/knowledge */
+export interface KnowledgeBase {
+  folder: string;
+  /** Always with the main page (MAIN_PAGE). */
+  pages: KnowledgePage[];
+  /** Every folder in it, also empty ones: `attacks`, `attacks/old`. */
+  folders: string[];
+  suggestions: SuggestionView[];
+}
+
+/** GET /api/projects/:id/knowledge/page?path= */
+export interface KnowledgePageContent extends KnowledgePage {
+  content: string;
 }
 
 /** Why a model call failed, so the UI can say it plainly. */

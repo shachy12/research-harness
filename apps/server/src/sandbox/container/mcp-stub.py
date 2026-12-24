@@ -1,6 +1,6 @@
 """A stand-in for Harness's MCP server inside the sandbox.
 
-The harness tools (fork_branches, ask_node) don't work in the sandbox: the container has no way to
+The harness tools (fork_branches, ask_node, the knowledge base) don't work in the sandbox: the container has no way to
 reach Harness. A sandboxed Claude Code gets this stdio MCP server instead. It lists the very same
 tool definitions (written by Harness to the JSON file it is given), so the model's prompt doesn't
 change between the sandbox and outside (prompt cache), and answers every call with a note asking

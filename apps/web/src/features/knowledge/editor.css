@@ -1,0 +1,59 @@
+/*
+ * Milkdown's look, in our colours and sizes. In a layer, so Tailwind's classes on the suggestion
+ * cards inside the text win over the editor's resets.
+ */
+@import '@milkdown/crepe/theme/common/style.css' layer(components);
+
+@layer components {
+  .page-editor .milkdown {
+    --crepe-color-background: transparent;
+    --crepe-color-on-background: var(--foreground);
+    --crepe-color-surface: var(--popover);
+    --crepe-color-surface-low: var(--muted);
+    --crepe-color-on-surface: var(--popover-foreground);
+    --crepe-color-on-surface-variant: var(--muted-foreground);
+    --crepe-color-outline: var(--muted-foreground);
+    --crepe-color-primary: var(--primary);
+    --crepe-color-secondary: var(--accent);
+    --crepe-color-on-secondary: var(--accent-foreground);
+    --crepe-color-inverse: var(--foreground);
+    --crepe-color-on-inverse: var(--background);
+    --crepe-color-inline-code: var(--foreground);
+    --crepe-color-error: var(--destructive);
+    --crepe-color-hover: var(--accent);
+    --crepe-color-selected: color-mix(in oklch, var(--primary) 25%, transparent);
+    --crepe-color-inline-area: var(--muted);
+    --crepe-base-font-size: 15px;
+    --crepe-font-title: 'Geist Variable', sans-serif;
+    --crepe-font-default: 'Geist Variable', sans-serif;
+    --crepe-font-code: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+    --crepe-shadow-1: 0 1px 3px rgb(0 0 0 / 15%);
+    --crepe-shadow-2: 0 4px 12px rgb(0 0 0 / 18%);
+  }
+  :root .page-editor .milkdown { --crepe-color-scheme: light; }
+  .dark .page-editor .milkdown { --crepe-color-scheme: dark; }
+
+  /* Room on the left for the handles that add and move a block. */
+  .page-editor .milkdown .ProseMirror { padding: 0 8px 96px 56px; min-height: 50vh; }
+  .page-editor .milkdown .ProseMirror :is(h1, h2, h3, h4, h5, h6) { font-weight: 600; line-height: 1.3; }
+  .page-editor .milkdown .ProseMirror h1 { font-size: 1.7em; margin-top: 8px; }
+  .page-editor .milkdown .ProseMirror h2 { font-size: 1.35em; margin-top: 22px; }
+  .page-editor .milkdown .ProseMirror h3 { font-size: 1.15em; margin-top: 18px; }
+  .page-editor .milkdown .ProseMirror :is(h4, h5, h6) { font-size: 1em; margin-top: 14px; }
+  .page-editor .milkdown .ProseMirror a { cursor: pointer; }
+  .page-editor .milkdown .ProseMirror .katex { color: var(--foreground); }
+
+  .page-editor .suggested-block { box-shadow: -3px 0 0 0 var(--status-open); }
+  .page-editor .suggestion-holder { margin: 8px 0 14px; white-space: normal; cursor: default; }
+
+  /* Suggested changes: what goes, and what comes. */
+  .suggested-removed { background: color-mix(in oklch, var(--destructive) 14%, transparent); color: var(--destructive); text-decoration: line-through; }
+  .suggested-added { background: var(--status-done-soft); color: var(--status-done); text-decoration: none; cursor: default; }
+  .page-editor .suggested-removed + ins.suggested-added { margin-left: 3px; }
+  .page-editor div.suggested-added { margin: 4px 0; padding: 0 6px; border-radius: 6px; }
+  .page-editor .suggested-added .suggested-code { margin: 6px 0; font-family: var(--crepe-font-code); font-size: 0.9em; white-space: pre-wrap; }
+  .page-editor .suggested-added .label-wrapper { color: inherit; }
+
+  /* The small editor a suggestion is reworded in. */
+  .page-editor.text-editor .milkdown .ProseMirror { padding: 4px 12px; min-height: 0; }
+}

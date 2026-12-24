@@ -11,6 +11,12 @@ const TOOL_ACTIVITY: Record<string, string> = {
   shell: 'Running',
   fork_branches: 'Proposing branches',
   ask_node: 'Asking',
+  list_pages: 'Looking at the knowledge base',
+  read_page: 'Reading the page',
+  suggest_edit: 'Suggesting an edit to',
+  suggest_page: 'Suggesting the page',
+  suggest_move: 'Suggesting a move',
+  suggest_folder: 'Suggesting the folder',
 };
 
 /** Tools that act on one local file, shown by its name. */

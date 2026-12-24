@@ -1,4 +1,4 @@
-import { type Attachment, type Message, MANAGED_DIR } from '@harness/shared';
+import { type Attachment, type Message, KNOWLEDGE_DIR, MANAGED_DIR } from '@harness/shared';
 import path from 'node:path';
 import { type Segment, formatResult, fullSegments, inheritedSegments } from './context.ts';
 import type { GraphReader } from './graph.ts';
@@ -25,6 +25,8 @@ Only start a sub-research when the user explicitly asks you to, and only when yo
 A conversation can be forked into branches, each exploring one sub-question with the full context of the conversation before it.
 When a branch is finished, its result (findings, evidence, open questions, confidence) is merged back into a later node; the branch transcript is not.
 Notes in square brackets mark where a branch starts or where branch results are merged in.
+The project has a knowledge base: Markdown pages in folders that the user keeps with what the research established; main.md is its main page. Look there when a question may build on earlier work.
+Always work with the knowledge base through its tools: list_pages and read_page to read it, the suggest_ tools to propose changes, which the user then accepts or rejects in the app. Never create, edit, move or delete its files yourself, neither with file tools nor with shell commands, and don't open them directly: only read_page keeps track of what you have read, so you can be told when a page changes. (Only where a note says these tools are not available, as in the sandbox, read the pages as files.)
 You can search the web and fetch pages. Use them for anything that depends on current or specific facts, and cite your sources with links.
 
 Formatting: write Markdown; use tables for comparisons. Write math as $…$ inline and $$…$$ for displayed equations (not \\(…\\) or \\[…\\]), and escape dollar signs that are not math (\\$5). When giving LaTeX source for the user to copy (document fragments, macros, tables), put it in a \`\`\`latex code block so it is shown as code, not rendered.`;
@@ -167,13 +169,25 @@ export function sandboxNote(s: { hostWorkDir: string; workDir: string; editDir: 
   return `[${INTO_SANDBOX} This reply runs in a sandbox: a Linux container (Ubuntu) that sees the project folder, read-only, at ${s.workDir}${copy}, and nothing else of the user's machine.${mapping} ` +
     "Internet access goes through a proxy that refuses the user's machine and local network. " +
     'Shell commands run in the container; software you install there is gone once the sandbox stops. ' +
-    'Asking other nodes (ask_node) and proposing branches (fork_branches) are not available in the sandbox.]';
+    'Asking other nodes (ask_node), proposing branches (fork_branches) and the knowledge base tools are not available in the sandbox; ' +
+    `you can read the knowledge base's pages, if there are any, as files in ${s.workDir}/${MANAGED_DIR}/${KNOWLEDGE_DIR}.]`;
 }
 
 /** In front of the first message whose reply runs outside the sandbox after it was switched off. */
 export function hostNote(s: { hostWorkDir: string; workDir: string; editDir: string | null }): string {
   const copy = s.editDir ? ` Your copy is at ${s.editDir}; make every change there. You can commit there with git again when you decide a change is worth keeping as a version.` : '';
-  return `[${OUT_OF_SANDBOX} This reply runs on the user's machine again, outside the sandbox: the project folder is ${s.hostWorkDir} (it was ${s.workDir} in the sandbox).${copy} Asking other nodes and proposing branches work again.]`;
+  return `[${OUT_OF_SANDBOX} This reply runs on the user's machine again, outside the sandbox: the project folder is ${s.hostWorkDir} (it was ${s.workDir} in the sandbox).${copy} Asking other nodes, proposing branches and the knowledge base tools work again.]`;
+}
+
+/** In front of the next message to a node after the user decided on its knowledge base suggestions. */
+export function decisionsNote(outcomes: string[]): string {
+  return `[The user went through your knowledge base suggestions:\n${outcomes.map((o) => `- ${o}`).join('\n')}\nDon't suggest a rejected change again unless the user asks.]`;
+}
+
+/** In front of the next message to a node when knowledge base pages it saw have changed since. */
+export function changedPagesNote(pages: { page: string; deleted: boolean }[]): string {
+  const list = pages.map((p) => `- ${p.page}${p.deleted ? ' (deleted)' : ''}`).join('\n');
+  return `[Knowledge base pages that this conversation, or one it builds on, has read and that changed since:\n${list}\nWhat you remember of them may be out of date. Read a page again before you rely on it or suggest an edit to it.]`;
 }
 
 /** A path as the shell needs it, quoted; forward slashes work in Git Bash on Windows too. */

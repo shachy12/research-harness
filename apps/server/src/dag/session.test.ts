@@ -48,6 +48,17 @@ describe('planSession', () => {
     expect(planSession(g, 'A')).toMatchObject({ mode: 'fork', sessionId: 'S0', preamble: branchStartNote('Title A') });
   });
 
+  it('replays the conversation when Claude Code has deleted the session', () => {
+    const gone = { hasSession: () => false };
+    expect(planSession(graph, 'A', gone)).toMatchObject({ mode: 'new', sessionId: null, preamble: null });
+    expect(planSession(graph, 'A', gone).transcript.map((t) => t.content)).toEqual(expect.arrayContaining(['scope it', 'a q', 'a answer']));
+    expect(planSession(graph, 'C', gone)).toMatchObject({ mode: 'new', preamble: branchStartNote('Title C') });
+    expect(planSession(graph, 'C', gone).transcript.map((t) => t.content)).toEqual(['scope it', 'three areas']);
+    expect(planSession(graph, 'M', gone).preamble).toContain('Findings: A found');
+    const g = buildGraph({ root: [[], { sessionId: 'S0', messages: ['u: q', 'a: a', 'u: unanswered'] }] });
+    expect(planSession(g, 'root', { ...gone, retry: true }).transcript.map((t) => t.content)).toEqual(['q', 'a']);
+  });
+
   it('resumes once the forked node has its own copy; a node marked done is copied like any other', () => {
     const g = buildGraph({
       root: [[], { sessionId: 'S1', messages: ['u: q', 'a: a', 'u: more', 'a: more'] }],

@@ -111,7 +111,7 @@ const answers = stub.out.split('\n').flatMap((l) => {
   }
 });
 const listed = answers.find((a) => a.id === 2)?.result?.tools?.map((t) => t.name) ?? [];
-check('the MCP stub lists the harness tools', listed.join(',') === 'fork_branches,ask_node', listed.join(','));
+check('the MCP stub lists the harness tools', listed.join(',') === 'fork_branches,ask_node,list_pages,read_page,suggest_edit,suggest_page,suggest_move,suggest_folder', listed.join(','));
 const refused = answers.find((a) => a.id === 3)?.result;
 check('the MCP stub refuses them', refused?.isError === true && !!refused.content?.[0]?.text.startsWith('Not available in sandbox mode'));
 

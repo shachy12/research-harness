@@ -1,12 +1,13 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
-import { type DagNode, type ForkProposal, ancestors } from '@harness/shared';
+import { type DagNode, type ForkProposal, type KnowledgePage, type Suggestion, MAIN_PAGE, MAX_PAGE_CHARS, nameOfPath, ancestors } from '@harness/shared';
 import { Hono } from 'hono';
 import { z } from 'zod/v4';
+import { untrustedContext } from '../dag/context.ts';
 import { buildChatRequest } from '../dag/prompt.ts';
-import { planSession } from '../dag/session.ts';
 import type { GraphSnapshot } from '../dag/graph.ts';
 import type { Repository } from '../db/repository.ts';
+import { type Knowledge, describe, occurrences } from '../knowledge.ts';
 import { classifyError } from '../llm/errors.ts';
 import type { LLMProvider, ReplyContext } from '../llm/index.ts';
 import { HttpError, notFound } from '../routes/errors.ts';
@@ -18,6 +19,9 @@ import type { Workspaces } from '../workspace.ts';
  *
  *   fork_branches  propose branches of the current node; the user reviews and starts them
  *   ask_node       ask an earlier node (e.g. a branch merged here) a question about its conversation
+ *   list_pages, read_page        the project's knowledge base (knowledge.ts)
+ *   suggest_edit, suggest_page, suggest_move, suggest_folder
+ *                                suggest a change to it; the user accepts or rejects it
  *
  * Each node has its own endpoint, `/api/mcp/<nodeId>`, so the tools know which node calls them
  * without the model naming it. The tool definitions are the same for every node: they are part of
@@ -43,6 +47,64 @@ const askInput = {
   nodeId: z.string().trim().min(1).describe('The id of the node to ask, as given in a merge note.'),
   question: z.string().trim().min(1).describe('A specific, self-contained question. The node does not see your conversation.'),
 };
+
+const pageRef = z.string().trim().min(1).describe('The page: its path as list_pages gives it (e.g. "attacks.md").');
+const reasonInput = z.string().trim().min(1).max(500).describe('One sentence for the user: why this change, and what it rests on.');
+
+const replacesInput = z.array(z.string().trim().min(6)).max(20).optional().describe('Ids of your own undecided suggestions that this one takes the place of.');
+
+const readPageInput = { page: pageRef };
+
+const suggestEditInput = {
+  page: pageRef,
+  old_string: z.string().min(1).max(MAX_PAGE_CHARS).describe('The text to replace, copied exactly from the page (Markdown as written). It must occur exactly once. To insert text, take the line next to it and repeat that line in new_string.'),
+  new_string: z.string().max(MAX_PAGE_CHARS).describe('The text to put in its place (empty: remove it).'),
+  reason: reasonInput,
+  replaces: replacesInput,
+};
+
+const suggestPageInput = {
+  title: z.string().trim().min(1).max(120).describe('The page title: a topic, not a task.'),
+  content: z.string().trim().min(1).max(MAX_PAGE_CHARS).describe('The page in Markdown, without its title.'),
+  folder: z.string().trim().min(1).optional().describe('The folder it goes in (e.g. "attacks"); made if it does not exist. Left out: top level.'),
+  reason: reasonInput,
+  replaces: replacesInput,
+};
+
+const suggestMoveInput = {
+  from: z.string().trim().min(1).describe('The page ("attacks.md") or folder ("attacks/") to move, as list_pages gives it.'),
+  to: z.string().trim().min(1).describe('Its new path: "crypto/attacks.md" for a page, "crypto/attacks" for a folder. For a page also just a folder, ending in "/". Folders that do not exist are made.'),
+  title: z.string().trim().min(1).max(120).optional().describe('The page\'s new title. Needed to rename a page: its title is not taken from the path.'),
+  reason: reasonInput,
+  replaces: replacesInput,
+};
+
+const suggestFolderInput = {
+  path: z.string().trim().min(1).describe('The new folder, e.g. "attacks" or "attacks/lattice".'),
+  reason: reasonInput,
+  replaces: replacesInput,
+};
+
+const LIST_PAGES_DESCRIPTION = `List the pages of the project's knowledge base: Markdown pages, organized by topic in folders, that record what this research has established. The user owns them and every conversation of the project can read them.
+main.md is the main page: what the research is about, where it stands, and links to the other pages.
+Look here first when a question may build on earlier work. Pages can change at any time: the ones that changed since you read them are marked. A page you have read that is not marked is still as you read it, so don't read it again while you have its text.`;
+
+const READ_PAGE_DESCRIPTION = 'Read a page of the knowledge base, together with your own suggestions for it that the user has not decided on yet.';
+
+const SUGGEST_EDIT_DESCRIPTION = `Suggest an edit to a knowledge base page. The page does not change: the user reviews the suggestion and accepts, rewords or rejects it. Don't wait for that; you are told what they decided with a later message.
+When the user asks for suggestions for the knowledge base, call the suggest_ tools for each one: do not only describe them in your reply, and do not ask first, because the user reviews them in the app. Otherwise suggest only when something is settled that the user will want to remember. Keep edits few, small and separate (one point each), in the page's own style. Write for a reader who has not seen this conversation: conclusions, not a log of the work.
+To revise a suggestion the user has not decided on (they tell you in the conversation what to change about it), suggest it again in its new form and give the old one's id in replaces: the new one takes its place. Do that right away, do not only answer in text. old_string is still what the page says now, not what you suggested before. Each suggestion's id is in the answer to the call that made it, in read_page and in list_pages.
+Say how sure a claim is (verified, tentative or refuted) and cite its source. Keep what was ruled out and why, so nobody repeats it. Never record something this conversation did not establish.
+Links: another page by its path relative to this page, as in [Attacks](attacks.md) or [ISD](../attacks/isd.md) (a folder can't be linked); a file of your copy of the project as [main.py](node:this/src/main.py), with the path from the project folder; this conversation as [details](node:this).
+Never change the knowledge base's files directly.`;
+
+const SUGGEST_PAGE_DESCRIPTION = `Suggest a new knowledge base page. It is created only if the user accepts it. The rules of suggest_edit apply (when to suggest, how to revise one, how to write, links).
+Check list_pages first: prefer an edit to an existing page, and suggest a new one only for a topic that has no place yet. Also suggest a link to the new page where a reader would look for it (the main page, or a page on a related topic); the answer says what its path will be.`;
+
+const SUGGEST_MOVE_DESCRIPTION = `Suggest moving a knowledge base page or folder to another folder, or renaming it (the same folder with another name). Nothing moves until the user accepts it. Links to and from moved pages are kept right automatically: don't suggest edits for them.
+Use it when the user asks you to organize the pages, one call per page or folder. The main page (main.md) can't move.`;
+
+const SUGGEST_FOLDER_DESCRIPTION = 'Suggest a new, empty knowledge base folder. Only needed when the user wants an empty one: suggest_page and suggest_move make the folders they name.';
 
 const FORK_DESCRIPTION = `Propose forking this conversation into parallel branches, one per sub-question or direction. Each branch inherits this whole conversation (including the reply you are writing now) and starts with its prompt as its first message.
 The branches are not created right away: when your reply ends, the user reviews the proposal, can edit, add or remove branches, and starts them.
@@ -86,6 +148,7 @@ export class HarnessTools {
   private readonly llm: LLMProvider;
   private readonly runs: RunManager;
   private readonly workspaces: Workspaces;
+  private readonly knowledge: Knowledge;
   private readonly mcpUrl: (nodeId: string, chargeTo?: string) => string | null;
 
   constructor(deps: {
@@ -93,12 +156,14 @@ export class HarnessTools {
     llm: LLMProvider;
     runs: RunManager;
     workspaces: Workspaces;
+    knowledge: Knowledge;
     mcpUrl: (nodeId: string, chargeTo?: string) => string | null;
   }) {
     this.repo = deps.repo;
     this.llm = deps.llm;
     this.runs = deps.runs;
     this.workspaces = deps.workspaces;
+    this.knowledge = deps.knowledge;
     this.mcpUrl = deps.mcpUrl;
   }
 
@@ -110,6 +175,143 @@ export class HarnessTools {
     }
     const n = proposal.branches.length;
     return `Proposed ${n} ${n === 1 ? 'branch' : 'branches'}. When your reply ends, the user reviews the proposal and starts the branches (possibly edited). Nothing has been created yet.`;
+  }
+
+  /** list_pages: the pages and folders as an indented list, and where the files are (for Grep). */
+  listPages(nodeId: string): string {
+    const { project } = this.nodeAndProject(nodeId);
+    const pages = this.knowledge.pages(project);
+    const mine = this.pendingOf(nodeId, project.id);
+    const changed = new Set(this.knowledge.changedSinceRead(project, nodeId).map((p) => p.page));
+    const row = (path: string, text: string) => ({ path, line: `${'  '.repeat(path.split('/').length - 1)}- ${text}` });
+    const list = [
+      ...this.knowledge.folders(project).map((f) => row(f, `${f}/`)),
+      ...pages.map((p) => row(p.path, `${p.path}: ${p.title}${p.path === MAIN_PAGE ? ' (the main page)' : ''}${changed.has(p.path) ? ' (changed since you read it)' : ''}`)),
+    ].sort((a, b) => comparePaths(a.path, b.path)).map((r) => r.line).join('\n');
+    return [
+      `Pages and folders:\n${list}`,
+      `The files are in ${this.knowledge.folderOf(project)}: you may search them with Grep, but read a page with read_page and never change the files directly.`,
+      ...(mine.length ? [`Your suggestions waiting for the user:\n${mine.map(shortSuggestion).join('\n')}`] : []),
+    ].join('\n\n');
+  }
+
+  /** read_page: the page's text, then the caller's own suggestions for it that are still undecided. */
+  readPage(nodeId: string, chargeTo: string, ref: string): string {
+    const { project } = this.nodeAndProject(nodeId);
+    const page = this.findPage(nodeId, ref);
+    const mine = this.pendingOf(nodeId, project.id).filter((s) => s.kind === 'edit' && s.page === page.path);
+    const pending = mine.map((s) => `Suggestion ${shortId(s)}, replace:\n${s.oldText}\nwith:\n${s.newText || '(nothing)'}`).join('\n\n');
+    // A node that is only being asked something forgets what it read.
+    const { content } = nodeId === chargeTo ? this.knowledge.readFor(project, nodeId, page) : this.knowledge.read(project, page);
+    return content + (mine.length ? `\n\n[Not in the page: your edits of it that wait for the user]\n${pending}` : '');
+  }
+
+  /** suggest_edit: save the suggestion for the user, if its text is in the page exactly once. */
+  suggestEdit(nodeId: string, chargeTo: string, edit: { page: string; old_string: string; new_string: string; reason: string; replaces?: string[] }): string {
+    this.requireReply(nodeId, chargeTo);
+    const { project } = this.nodeAndProject(nodeId);
+    const replaces = this.ownPending(nodeId, project.id, edit.replaces);
+    const page = this.findPage(nodeId, edit.page);
+    const oldText = edit.old_string.replaceAll('\r\n', '\n');
+    const newText = this.ownLinks(nodeId, edit.new_string);
+    const content = this.knowledge.read(project, page).content;
+    const found = occurrences(content, oldText);
+    if (found === 0) throw new ToolError(`old_string is not in ${page.path}. Read the page again and copy the text exactly (from the page itself, not from a suggestion).`);
+    if (found > 1) throw new ToolError(`old_string is in ${page.path} more than once. Include more of the text around it.`);
+    if (oldText === newText) throw new ToolError('new_string is the same as old_string.');
+    // Two edits of the same text can't both be accepted: usually a revision that didn't say so.
+    const overlapping = this.pendingOf(nodeId, project.id).find((s) =>
+      s.kind === 'edit' && s.page === page.path && s.oldText !== oldText && !replaces.includes(s.id) && overlap(content, s.oldText!, oldText));
+    if (overlapping) {
+      throw new ToolError(`This changes the same text as your suggestion ${shortId(overlapping)}, which the user has not decided on. To put this one in its place, repeat the call with replaces: ["${shortId(overlapping)}"].`);
+    }
+    return this.suggest(nodeId, { kind: 'edit', page: page.path, title: null, oldText, newText, reason: edit.reason }, replaces);
+  }
+
+  /** suggest_page: save the suggested page for the user. */
+  suggestPage(nodeId: string, chargeTo: string, page: { title: string; content: string; folder?: string; reason: string; replaces?: string[] }): string {
+    this.requireReply(nodeId, chargeTo);
+    const { project } = this.nodeAndProject(nodeId);
+    const replaces = this.ownPending(nodeId, project.id, page.replaces);
+    const folder = this.knowledge.folderPath(project, page.folder ?? '');
+    const answer = this.suggest(nodeId, { kind: 'page', page: folder || null, title: page.title, oldText: null, newText: this.ownLinks(nodeId, page.content), reason: page.reason }, replaces);
+    return `${answer} Its path will be ${this.knowledge.newPagePath(project, page.title, folder)}.`;
+  }
+
+  /** suggest_move: another place or name for a page or folder. */
+  suggestMove(nodeId: string, chargeTo: string, move: { from: string; to: string; title?: string; reason: string; replaces?: string[] }): string {
+    this.requireReply(nodeId, chargeTo);
+    const { project } = this.nodeAndProject(nodeId);
+    const item = this.knowledge.item(project, move.from);
+    if (!item) throw new ToolError(`There is no page or folder "${move.from}". Use a path from list_pages.`);
+    const to = this.knowledge.destination(project, item, move.to);
+    const title = item.page && move.title && move.title !== item.page.title ? move.title : null;
+    const problem = this.knowledge.moveProblem(project, item, to) ?? (to === item.path && !title ? 'It is there already.' : null);
+    if (problem) throw new ToolError(problem);
+    // One place per page or folder: a new suggestion takes the place of the earlier one.
+    const earlier = this.pendingOf(nodeId, project.id).filter((s) => s.kind === 'move' && s.page === item.path).map((s) => s.id);
+    const answer = this.suggest(nodeId, { kind: 'move', page: item.path, title, oldText: null, newText: to, reason: move.reason },
+      [...this.ownPending(nodeId, project.id, move.replaces), ...earlier]);
+    const renamed = item.page && !title && nameOfPath(to) !== nameOfPath(item.path);
+    return renamed ? `${answer} The page keeps its title "${item.page!.title}": call this again with a title if that should change too.` : answer;
+  }
+
+  /** suggest_folder: an empty folder. */
+  suggestFolder(nodeId: string, chargeTo: string, folder: { path: string; reason: string; replaces?: string[] }): string {
+    this.requireReply(nodeId, chargeTo);
+    const { project } = this.nodeAndProject(nodeId);
+    const path = this.knowledge.folderPath(project, folder.path);
+    if (!path) throw new ToolError('That is not a name for a folder.');
+    if (this.knowledge.folders(project).includes(path)) throw new ToolError(`There is a folder "${path}" already.`);
+    return this.suggest(nodeId, { kind: 'folder', page: path, title: null, oldText: null, newText: '', reason: folder.reason },
+      this.ownPending(nodeId, project.id, folder.replaces));
+  }
+
+  private suggest(nodeId: string, s: Pick<Suggestion, 'kind' | 'page' | 'title' | 'oldText' | 'newText' | 'reason'>, replaces: string[]): string {
+    const { node } = this.nodeAndProject(nodeId);
+    const untrusted = untrustedContext(this.repo.snapshot(node.projectId), nodeId);
+    const { suggestion, replaced } = this.repo.addSuggestion({ ...s, projectId: node.projectId, nodeId, untrusted }, replaces);
+    return `Suggested, id ${shortId(suggestion)}${replaced ? ' (in place of your earlier suggestion)' : ''}. The user reviews it; nothing has changed yet. Continue without waiting.`;
+  }
+
+  /** Suggestions belong to the reply the user is reading, not to a node that is only being asked something. */
+  private requireReply(nodeId: string, chargeTo: string): void {
+    if (nodeId !== chargeTo || !this.runs.isRunning(nodeId)) {
+      throw new ToolError('Changes to the knowledge base can only be suggested while writing a reply to the user.');
+    }
+  }
+
+  private nodeAndProject(nodeId: string) {
+    const node = this.repo.getNode(nodeId);
+    const project = node && this.repo.getProject(node.projectId);
+    if (!node || !project) throw new ToolError('Unknown node.');
+    return { node, project };
+  }
+
+  private findPage(nodeId: string, ref: string): KnowledgePage {
+    const page = this.knowledge.find(this.nodeAndProject(nodeId).project, ref);
+    if (!page) throw new ToolError(`There is no page "${ref}". Use a path from list_pages (a page you suggested exists only once the user accepts it).`);
+    return page;
+  }
+
+  private pendingOf(nodeId: string, projectId: string): Suggestion[] {
+    return this.repo.pendingSuggestions(projectId).filter((s) => s.nodeId === nodeId);
+  }
+
+  /** The ids of the node's own undecided suggestions that `refs` (ids or their starts) name. */
+  private ownPending(nodeId: string, projectId: string, refs: string[] = []): string[] {
+    const mine = this.pendingOf(nodeId, projectId);
+    return refs.map((ref) => {
+      const found = mine.filter((s) => s.id.startsWith(ref));
+      if (found.length === 1) return found[0].id;
+      const list = mine.length ? ` Yours that are undecided:\n${mine.map(shortSuggestion).join('\n')}` : ' None of yours is undecided.';
+      throw new ToolError(`"${ref}" is not a suggestion of yours that waits for the user (it may have been decided already; then suggest without replaces).${list}`);
+    });
+  }
+
+  /** `node:this` in links stands for the calling node (the tool definitions can't name it: they are the same for all). */
+  private ownLinks(nodeId: string, text: string): string {
+    return text.replaceAll('\r\n', '\n').replace(/\]\(node:this(?=[/)])/g, `](node:${nodeId}`);
   }
 
   /**
@@ -136,7 +338,7 @@ export class HarnessTools {
       workDir: this.workspaces.prepare(this.repo.getProject(asker.projectId)!),
       request: buildChatRequest(graph, target.id, [{ role: 'user', content: message }]),
       message,
-      session: planSession(graph, target.id),
+      session: this.runs.planFor(graph, target.id),
       model: target.model,
       effort: target.effort,
       edit: null,
@@ -158,8 +360,31 @@ export class HarnessTools {
   }
 }
 
+const shortId = (s: Suggestion) => s.id.slice(0, 8);
+const shortSuggestion = (s: Suggestion) => `- ${shortId(s)}: ${s.kind === 'edit' ? `an edit of ${s.page}` : describe(s)} (${s.reason})`;
+
+/** Folder by folder: each right before what is in it, the main page first. */
+function comparePaths(a: string, b: string): number {
+  if (a === MAIN_PAGE || b === MAIN_PAGE) return a === b ? 0 : a === MAIN_PAGE ? -1 : 1;
+  const [x, y] = [a.split('/'), b.split('/')];
+  for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i].localeCompare(y[i]);
+  return x.length - y.length;
+}
+
+/** Whether `a` and `b` (each in `text` once, else they can't be compared) share any of its characters. */
+function overlap(text: string, a: string, b: string): boolean {
+  if (occurrences(text, a) !== 1) return false;
+  const [i, j] = [text.indexOf(a), text.indexOf(b)];
+  return i < j + b.length && j < i + a.length;
+}
+
 /** What the MCP endpoint needs (check-cache serves it with stand-ins). */
-export type ToolHandlers = Pick<HarnessTools, 'proposeBranches' | 'ask'>;
+export type ToolHandlers = Pick<HarnessTools, 'proposeBranches' | 'ask' | 'listPages' | 'readPage' | 'suggestEdit' | 'suggestPage' | 'suggestMove' | 'suggestFolder'>;
+
+/** Handlers that all answer with `answer`, for when only the tool definitions matter. */
+export function standInTools(answer: () => string): ToolHandlers {
+  return { proposeBranches: answer, ask: async () => answer(), listPages: answer, readPage: answer, suggestEdit: answer, suggestPage: answer, suggestMove: answer, suggestFolder: answer };
+}
 
 /** An MCP server for one node's requests (stateless: a new one per HTTP request). */
 function serverFor(tools: ToolHandlers, nodeId: string, chargeTo: string, requestSignal: AbortSignal): McpServer {
@@ -177,6 +402,22 @@ function serverFor(tools: ToolHandlers, nodeId: string, chargeTo: string, reques
   );
   server.registerTool('ask_node', { description: ASK_DESCRIPTION, inputSchema: askInput }, ({ nodeId: ref, question }, extra) =>
     run(() => tools.ask(nodeId, chargeTo, ref, question, AbortSignal.any([requestSignal, extra.signal]))),
+  );
+  server.registerTool('list_pages', { description: LIST_PAGES_DESCRIPTION, inputSchema: {} }, () => run(() => tools.listPages(nodeId)));
+  server.registerTool('read_page', { description: READ_PAGE_DESCRIPTION, inputSchema: readPageInput }, ({ page }) =>
+    run(() => tools.readPage(nodeId, chargeTo, page)),
+  );
+  server.registerTool('suggest_edit', { description: SUGGEST_EDIT_DESCRIPTION, inputSchema: suggestEditInput }, (edit) =>
+    run(() => tools.suggestEdit(nodeId, chargeTo, edit)),
+  );
+  server.registerTool('suggest_page', { description: SUGGEST_PAGE_DESCRIPTION, inputSchema: suggestPageInput }, (page) =>
+    run(() => tools.suggestPage(nodeId, chargeTo, page)),
+  );
+  server.registerTool('suggest_move', { description: SUGGEST_MOVE_DESCRIPTION, inputSchema: suggestMoveInput }, (move) =>
+    run(() => tools.suggestMove(nodeId, chargeTo, move)),
+  );
+  server.registerTool('suggest_folder', { description: SUGGEST_FOLDER_DESCRIPTION, inputSchema: suggestFolderInput }, (folder) =>
+    run(() => tools.suggestFolder(nodeId, chargeTo, folder)),
   );
   return server;
 }
@@ -208,10 +449,7 @@ export function harnessMcpRoutes(tools: ToolHandlers, hasNode: (id: string) => b
  * sandbox's stand-in server (sandbox/stub.ts), so a sandboxed model sees the same tools.
  */
 export async function harnessToolDefinitions(): Promise<unknown[]> {
-  const refuse = () => {
-    throw new ToolError('unused');
-  };
-  const server = serverFor({ proposeBranches: refuse, ask: refuse }, 'definitions', 'definitions', new AbortController().signal);
+  const server = serverFor(standInTools(() => 'unused'), 'definitions', 'definitions', new AbortController().signal);
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
   try {
@@ -228,13 +466,15 @@ export async function harnessToolDefinitions(): Promise<unknown[]> {
   }
 }
 
+export type HarnessToolName = 'fork_branches' | 'ask_node' | 'list_pages' | 'read_page' | 'suggest_edit' | 'suggest_page' | 'suggest_move' | 'suggest_folder';
+
 /**
  * Call a harness tool over MCP the way the CLI does (one JSON-RPC request). Used by the placeholder
  * provider's test triggers and by tests. Returns the tool's text and whether it was an error.
  */
 export async function callHarnessTool(
   url: string,
-  name: 'fork_branches' | 'ask_node',
+  name: HarnessToolName,
   args: Record<string, unknown>,
   fetchFn: (req: Request) => Response | Promise<Response> = fetch,
 ): Promise<{ text: string; isError: boolean }> {

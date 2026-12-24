@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { type Attachment, type BranchResult, type DagNode, type DeletedNode, type Effort, type ForkProposal, type MergedResult, type Message, type NodeStatus, type Project, type Role, type SandboxSettings, type TitleSource, type ToolCall, DEFAULT_SANDBOX_SETTINGS, sandboxSettingsSchema } from '@harness/shared';
+import { type Attachment, type BranchResult, type DagNode, type DeletedNode, type Effort, type ForkProposal, type MergedResult, type Message, type NodeStatus, type Project, type Role, type SandboxSettings, type Suggestion, type TitleSource, type ToolCall, DEFAULT_SANDBOX_SETTINGS, sandboxSettingsSchema } from '@harness/shared';
 import { GraphSnapshot } from '../dag/graph.ts';
 import { transaction } from './database.ts';
 
@@ -24,6 +24,17 @@ interface MessageRow {
   id: string; node_id: string; role: Role; content: string; tool_calls: string; attachments: string;
   model: string | null; fork_proposal: string | null; sandboxed: number; created_at: string;
 }
+
+interface SuggestionRow {
+  id: string; project_id: string; node_id: string | null; kind: Suggestion['kind']; page: string | null; title: string | null;
+  old_text: string | null; new_text: string; reason: string; status: Suggestion['status']; outcome: string | null;
+  untrusted: number; created_at: string;
+}
+
+const toSuggestion = (r: SuggestionRow): Suggestion => ({
+  id: r.id, projectId: r.project_id, nodeId: r.node_id, kind: r.kind, page: r.page, title: r.title, oldText: r.old_text,
+  newText: r.new_text, reason: r.reason, status: r.status, untrusted: r.untrusted === 1, createdAt: r.created_at,
+});
 
 // projects.editing (migration 8) was a per-project switch for file editing, dropped the same day: editing is always on.
 const toProject = (r: ProjectRow): Project => ({
@@ -213,6 +224,13 @@ export class Repository {
         input.model ?? null, input.effort ?? null, input.forkPoint ?? null, input.forkSession ?? null,
         input.mergePrompt ?? null, input.filesFromProject ? 1 : 0, input.targetBranch ?? null, input.compact ? 1 : 0,
         input.sandboxed && !input.direct ? 1 : 0, input.direct ? 1 : 0, now());
+    // What the parents read is part of what this node builds on. For a merge the oldest read counts,
+    // and what a branch was told about changes isn't in the merged context, so it is told again.
+    const inherit = this.db.prepare(
+      `INSERT OR IGNORE INTO page_reads (node_id, page, version, told_version, read_at)
+       SELECT ?, page, version, ${input.parentIds.length > 1 ? 'NULL' : 'told_version'}, read_at FROM page_reads
+       WHERE node_id IN (SELECT value FROM json_each(?)) ORDER BY read_at`);
+    inherit.run(id, JSON.stringify(input.parentIds));
     return this.getNode(id)!;
   }
 
@@ -370,6 +388,109 @@ export class Repository {
       .prepare('SELECT * FROM messages WHERE node_id = ? ORDER BY seq')
       .all(nodeId) as unknown as MessageRow[];
     return rows.map(toMessage);
+  }
+
+  // ---- knowledge base suggestions ----
+
+  /**
+   * Save a suggestion. It takes the place of the node's pending one for the same text (or page
+   * title), and of the pending ones in `replaces` (ids).
+   */
+  addSuggestion(s: Omit<Suggestion, 'id' | 'status' | 'createdAt'>, replaces: string[] = []): { suggestion: Suggestion; replaced: boolean } {
+    return this.transaction(() => {
+      const same = this.db
+        .prepare(`DELETE FROM suggestions WHERE status = 'pending' AND node_id = ? AND kind = ? AND page IS ? AND title IS ? AND old_text IS ?`)
+        .run(s.nodeId, s.kind, s.page, s.title, s.oldText);
+      let changes = Number(same.changes);
+      const drop = this.db.prepare(`DELETE FROM suggestions WHERE status = 'pending' AND node_id = ? AND id = ?`);
+      for (const old of replaces) changes += Number(drop.run(s.nodeId, old).changes);
+      const id = randomUUID();
+      this.db
+        .prepare(`INSERT INTO suggestions (id, project_id, node_id, kind, page, title, old_text, new_text, reason, untrusted, created_at)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, s.projectId, s.nodeId, s.kind, s.page, s.title, s.oldText, s.newText, s.reason, s.untrusted ? 1 : 0, now());
+      return { suggestion: this.getSuggestion(id)!, replaced: changes > 0 };
+    });
+  }
+
+  getSuggestion(id: string): Suggestion | null {
+    const row = this.db.prepare('SELECT * FROM suggestions WHERE id = ?').get(id) as SuggestionRow | undefined;
+    return row ? toSuggestion(row) : null;
+  }
+
+  /** Suggestions waiting for the user, oldest first. */
+  pendingSuggestions(projectId: string): Suggestion[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM suggestions WHERE project_id = ? AND status = 'pending' ORDER BY seq`)
+      .all(projectId) as unknown as SuggestionRow[];
+    return rows.map(toSuggestion);
+  }
+
+  /** `outcome`: what the suggesting model is told, one line. */
+  decideSuggestion(id: string, status: 'accepted' | 'rejected', outcome: string): void {
+    this.db.prepare('UPDATE suggestions SET status = ?, outcome = ?, decided_at = ? WHERE id = ?').run(status, outcome, now(), id);
+  }
+
+  /** The decision could not be carried out: it waits for the user again. */
+  undecideSuggestion(id: string): void {
+    this.db.prepare("UPDATE suggestions SET status = 'pending', outcome = NULL, decided_at = NULL WHERE id = ?").run(id);
+  }
+
+  /** Decisions the node's model hasn't heard about yet. */
+  untoldOutcomes(nodeId: string): { id: string; outcome: string }[] {
+    return this.db
+      .prepare(`SELECT id, outcome FROM suggestions WHERE node_id = ? AND status <> 'pending' AND told = 0 ORDER BY seq`)
+      .all(nodeId) as unknown as { id: string; outcome: string }[];
+  }
+
+  markTold(ids: string[]): void {
+    const update = this.db.prepare('UPDATE suggestions SET told = 1 WHERE id = ?');
+    for (const id of ids) update.run(id);
+  }
+
+  // ---- which version of each knowledge base page a node has seen (see Knowledge.changedSinceRead) ----
+
+  setPageRead(nodeId: string, page: string, version: string): void {
+    this.db
+      .prepare(`INSERT INTO page_reads (node_id, page, version, read_at) VALUES (?, ?, ?, ?)
+                ON CONFLICT (node_id, page) DO UPDATE SET version = excluded.version, told_version = NULL, read_at = excluded.read_at`)
+      .run(nodeId, page, version, now());
+  }
+
+  /** `toldVersion`: the version of the page the model was last told is new. */
+  pageReads(nodeId: string): { page: string; version: string; toldVersion: string | null }[] {
+    return this.db
+      .prepare('SELECT page, version, told_version AS toldVersion FROM page_reads WHERE node_id = ? ORDER BY page')
+      .all(nodeId) as unknown as { page: string; version: string; toldVersion: string | null }[];
+  }
+
+  /**
+   * Pages moved (see Knowledge.move): keep what is known about them under their new paths. `update`
+   * gives a pending suggestion its new paths and links; `pages` are the pages' old and new paths and
+   * versions. Moving isn't a change of what a page says, so who had read it still has.
+   */
+  pagesMoved(projectId: string, update: (s: Suggestion) => Pick<Suggestion, 'page' | 'oldText' | 'newText'>, pages: { from: string; to: string; before: string; after: string }[]): void {
+    this.transaction(() => {
+      const change = this.db.prepare('UPDATE suggestions SET page = ?, old_text = ?, new_text = ? WHERE id = ?');
+      for (const s of this.pendingSuggestions(projectId)) {
+        const next = update(s);
+        change.run(next.page, next.oldText, next.newText, s.id);
+      }
+      const nodes = 'node_id IN (SELECT id FROM nodes WHERE project_id = ?)';
+      // A page that was at the new path before (deleted since) is forgotten.
+      const clear = this.db.prepare(`DELETE FROM page_reads WHERE page = ? AND ${nodes}`);
+      const move = this.db.prepare(
+        `UPDATE page_reads SET page = ?, version = CASE version WHEN ? THEN ? ELSE version END,
+           told_version = CASE told_version WHEN ? THEN ? ELSE told_version END
+         WHERE page = ? AND ${nodes}`);
+      for (const p of pages) if (p.to !== p.from) clear.run(p.to, projectId);
+      for (const p of pages) move.run(p.to, p.before, p.after, p.before, p.after, p.from, projectId);
+    });
+  }
+
+  markPagesTold(nodeId: string, pages: { page: string; version: string }[]): void {
+    const update = this.db.prepare('UPDATE page_reads SET told_version = ? WHERE node_id = ? AND page = ?');
+    for (const p of pages) update.run(p.version, nodeId, p.page);
   }
 
   /** Load a whole project into memory for the context logic. Projects are small enough for this. */

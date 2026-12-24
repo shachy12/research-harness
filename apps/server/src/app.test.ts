@@ -700,14 +700,14 @@ describe('API', () => {
     const tool = (nodeId: string, name: 'fork_branches' | 'ask_node', args: Record<string, unknown>) =>
       callHarnessTool(`http://localhost/api/mcp/${nodeId}`, name, args, (req) => app.request(req));
 
-    it('offers fork_branches and ask_node to the CLI, never to web pages', async () => {
+    it('offers its tools to the CLI, never to web pages', async () => {
       const list = await app.request(`/api/mcp/${rootId}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
       });
       const tools = ((await list.json()) as { result: { tools: { name: string }[] } }).result.tools;
-      expect(tools.map((t) => t.name)).toEqual(['fork_branches', 'ask_node']);
+      expect(tools.map((t) => t.name)).toEqual(['fork_branches', 'ask_node', 'list_pages', 'read_page', 'suggest_edit', 'suggest_page', 'suggest_move', 'suggest_folder']);
 
       const fromPage = await app.request(`/api/mcp/${rootId}`, { method: 'POST', headers: { origin: 'https://example.org' }, body: '{}' });
       expect(fromPage.status).toBe(403);

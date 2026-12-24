@@ -13,8 +13,9 @@ import { type ChatTurn, branchStartNote, compactTurn, resultsTurn, segmentTurns 
  *   new:     start an empty session
  *
  * `preamble` goes before the first message: the branch-start note, or the merged results.
- * `transcript` seeds a new session with earlier context when there is no session to fork from
- * (e.g. the nodes were created with another provider).
+ * `transcript` seeds a new session with earlier context when there is no session to continue or fork
+ * from: the nodes were created with another provider, or the session is gone (Claude Code deletes
+ * sessions unused for 30 days).
  */
 export interface SessionPlan {
   mode: 'resume' | 'fork' | 'new';
@@ -27,18 +28,18 @@ const turnsOf = (segments: Segment[]) => segments.flatMap(segmentTurns);
 
 /**
  * `retry`: the node's last message is a saved user message that got no reply and is being sent
- * again, so plan as if it weren't saved yet.
+ * again, so plan as if it weren't saved yet. `hasSession`: whether the provider still has a session.
  */
-export function planSession(graph: GraphReader, nodeId: string, { retry = false } = {}): SessionPlan {
+export function planSession(graph: GraphReader, nodeId: string, { retry = false, hasSession = () => true }: { retry?: boolean; hasSession?: (id: string) => boolean } = {}): SessionPlan {
   const node = graph.node(nodeId);
-  if (node.sessionId) {
+  if (node.sessionId && hasSession(node.sessionId)) {
     // Branches were forked from this session: go on in a copy (the user doesn't notice; the copy
     // reads the same cache), so the session stays the fork point.
     const forked = graph.children(nodeId).some((c) => c.forkSession === node.sessionId);
     return { mode: forked ? 'fork' : 'resume', sessionId: node.sessionId, preamble: null, transcript: [] };
   }
 
-  // Messages exist but no session (written by another provider): replay everything as a transcript.
+  // Messages exist but no session (see `transcript` above): replay everything.
   const earlier = graph.messages(nodeId).length - (retry ? 1 : 0);
   if (earlier > 0) {
     const transcript = turnsOf(fullSegments(graph, nodeId));
@@ -63,7 +64,7 @@ export function planSession(graph: GraphReader, nodeId: string, { retry = false 
     ? (mergeBase(graph, node.parentIds)?.session ?? null)
     : node.forkPoint === null ? graph.node(node.parentIds[0]).sessionId : node.forkSession;
 
-  if (source) return { mode: 'fork', sessionId: source, preamble, transcript: [] };
+  if (source && hasSession(source)) return { mode: 'fork', sessionId: source, preamble, transcript: [] };
   return { mode: 'new', sessionId: null, preamble, transcript: turnsOf(sourceSegments) };
 }
 

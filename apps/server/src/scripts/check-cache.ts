@@ -25,7 +25,7 @@ import { branchStartNote } from '../dag/prompt.ts';
 import type { SessionPlan } from '../dag/session.ts';
 import { ClaudeCodeProvider, findClaudeExecutable } from '../llm/claude-code.ts';
 import type { ReplyContext, TokenUsage } from '../llm/provider.ts';
-import { harnessMcpRoutes } from '../tools/harness.ts';
+import { harnessMcpRoutes, standInTools } from '../tools/harness.ts';
 
 const model = process.argv[2] ?? 'claude-haiku-4-5';
 const workDir = mkdtempSync(path.join(tmpdir(), 'harness-cache-check-'));
@@ -33,10 +33,7 @@ Object.assign(process.env, { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'check-cac
 const provider = new ClaudeCodeProvider({ command: findClaudeExecutable(), model, effort: 'high' });
 
 // The harness MCP server with stand-in tools: only its tool definitions matter here.
-const mcpApp = new Hono().basePath('/api').route('/mcp', harnessMcpRoutes({
-  proposeBranches: () => 'Proposed.',
-  ask: async () => 'No answer (cache check).',
-}, () => true));
+const mcpApp = new Hono().basePath('/api').route('/mcp', harnessMcpRoutes(standInTools(() => 'No answer (cache check).'), () => true));
 const mcpServer = serve({ fetch: mcpApp.fetch, port: 0, hostname: '127.0.0.1' });
 await new Promise((resolve) => mcpServer.once('listening', resolve));
 const mcpBase = `http://127.0.0.1:${(mcpServer.address() as AddressInfo).port}/api/mcp`;

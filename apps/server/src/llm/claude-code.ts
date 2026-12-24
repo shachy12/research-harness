@@ -7,11 +7,12 @@ import { type BranchResult, type Effort, type ModelOption, type ToolCall, MANAGE
 import { z } from 'zod/v4';
 import { SYSTEM_PROMPT } from '../dag/prompt.ts';
 import { type SessionPlan, firstMessage } from '../dag/session.ts';
+import { ALL_EFFORTS, KNOWN_MODELS, listModels, mergeModels } from './claude-models.ts';
 import { classifyError, toIsoTime } from './errors.ts';
 import { dockerEnv, runDocker } from '../sandbox/docker.ts';
 import { SESSION_ID, mountSpec } from '../sandbox/paths.ts';
 import { CONTAINER_HOME } from '../sandbox/service.ts';
-import { copySessionBack, copySessionIn, hostClaudeDir } from '../sandbox/sessions.ts';
+import { copySessionBack, copySessionIn, findSession, hostClaudeDir } from '../sandbox/sessions.ts';
 import { STUB_DIR, stubMcpConfig } from '../sandbox/stub.ts';
 import type { LLMProvider, ModelCatalog, ReplyContext, ReplyEvent, SandboxRun, TokenUsage } from './provider.ts';
 import { TITLE_SYSTEM_PROMPT, titleRequest } from './title.ts';
@@ -63,7 +64,8 @@ const SHELL_OUTPUT_CHARS = 4000;
 /** How much of a node's answer an ask_node call keeps for the chat. */
 const ANSWER_CHARS = 20_000;
 
-// The harness's own MCP server (tools/harness.ts): fork_branches and ask_node, both pre-approved.
+// The harness's own MCP server (tools/harness.ts): fork_branches, ask_node and the knowledge base
+// tools, all pre-approved (the knowledge base ones only read it or suggest changes to the user).
 // Tool definitions are part of the cached prompt prefix, so every node gets the same ones; the node
 // id is only in the server's URL, which the model never sees. `alwaysLoad` keeps the tools in the
 // prompt instead of behind the CLI's tool search.
@@ -74,14 +76,8 @@ const HARNESS_TOOL_TIMEOUT_MS = 30 * 60_000;
 
 // The CLI's schema validator rejects the `$schema` dialect line zod adds, so leave it out.
 const { $schema: _dialect, ...RESULT_JSON_SCHEMA } = z.toJSONSchema(branchResultSchema);
-// The CLI has no command that lists models; it accepts these full ids with --model. Haiku takes no effort.
-const ALL_EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
-const MODELS: ModelOption[] = [
-  { id: 'claude-opus-5-5', efforts: ALL_EFFORTS },
-  { id: 'claude-sonnet-5-5', efforts: ALL_EFFORTS },
-  { id: 'claude-fable-5-1', efforts: ALL_EFFORTS },
-  { id: 'claude-haiku-4-5', efforts: [] },
-];
+/** How long a model list is used before Claude Code (maybe updated meanwhile) is asked again. */
+const MODELS_FRESH_MS = 10 * 60_000;
 
 const TOOL_NAMES: Record<string, string> = {
   WebSearch: 'web_search',
@@ -94,6 +90,12 @@ const TOOL_NAMES: Record<string, string> = {
   Bash: 'shell',
   [`mcp__${HARNESS_MCP}__fork_branches`]: 'fork_branches',
   [`mcp__${HARNESS_MCP}__ask_node`]: 'ask_node',
+  [`mcp__${HARNESS_MCP}__list_pages`]: 'list_pages',
+  [`mcp__${HARNESS_MCP}__read_page`]: 'read_page',
+  [`mcp__${HARNESS_MCP}__suggest_edit`]: 'suggest_edit',
+  [`mcp__${HARNESS_MCP}__suggest_page`]: 'suggest_page',
+  [`mcp__${HARNESS_MCP}__suggest_move`]: 'suggest_move',
+  [`mcp__${HARNESS_MCP}__suggest_folder`]: 'suggest_folder',
 };
 
 /**
@@ -166,19 +168,43 @@ export class ClaudeCodeProvider implements LLMProvider {
   readonly canEdit = true;
   private readonly live = new Map<string, LiveProcess>();
   private version: Promise<string | null> | null = null;
+  /** The models to choose from: the known ones until Claude Code has been asked. */
+  private known: ModelOption[] = KNOWN_MODELS;
+  private listing: { at: number; done: Promise<void> } | null = null;
 
   constructor(options: ClaudeCodeOptions) {
     this.options = options;
     this.label = 'Claude Code';
   }
 
+  /**
+   * Claude Code deletes session files nobody used for a while (`cleanupPeriodDays`, 30 by default).
+   * Resuming one of those fails, so look before planning a run.
+   */
+  hasSession(sessionId: string, workDir: string): boolean {
+    return findSession(hostClaudeDir(), workDir, sessionId) !== null;
+  }
+
+  /** Ask Claude Code for its models, at most every few minutes; if that fails, the list stays as it was. */
+  private loadModels(): Promise<void> {
+    if (!this.listing || Date.now() - this.listing.at > MODELS_FRESH_MS) {
+      const done = listModels(this.options.command, this.options.prefixArgs ?? [], cliEnv()).then(
+        (listed) => void (this.known = mergeModels(listed)),
+        (err: Error) => console.error('[models] using the built-in list:', spawnError(err, this.options.command).message),
+      );
+      this.listing = { at: Date.now(), done };
+    }
+    return this.listing.done;
+  }
+
   async models(): Promise<ModelCatalog> {
+    await this.loadModels();
     // The default model (HARNESS_MODEL, maybe an alias such as "opus" or a Bedrock id) and
     // HARNESS_MODELS are offered as they are, next to the full ids.
     const extra = [this.options.model, ...(this.options.extraModels ?? [])]
-      .filter((id, i, ids) => ids.indexOf(id) === i && !MODELS.some((m) => m.id === id));
+      .filter((id, i, ids) => ids.indexOf(id) === i && !this.known.some((m) => m.id === id));
     return {
-      models: [...extra.map((id) => ({ id, efforts: ALL_EFFORTS })), ...MODELS],
+      models: [...extra.map((id) => ({ id, efforts: ALL_EFFORTS })), ...this.known],
       defaultModel: this.options.model,
       defaultEffort: this.options.effort,
       forkKeepsCache: true,
@@ -319,10 +345,10 @@ export class ClaudeCodeProvider implements LLMProvider {
     ];
   }
 
-  /** --model / --effort for this node: its own setting, else the defaults. No effort for Haiku. */
+  /** --model / --effort for this node: its own setting, else the defaults. No effort for a model without levels. */
   private modelArgs(ctx: Pick<ReplyContext, 'model' | 'effort'>): string[] {
     const model = ctx.model ?? this.options.model;
-    const takesEffort = MODELS.find((m) => m.id === model)?.efforts.length !== 0;
+    const takesEffort = this.known.find((m) => m.id === model)?.efforts.length !== 0;
     return ['--model', model, ...(takesEffort ? ['--effort', ctx.effort ?? this.options.effort] : [])];
   }
 
@@ -589,7 +615,7 @@ class LiveProcess {
       const failed = result.is_error || result.subtype !== 'success';
       // A usage limit, a missing login etc. arrive as a failed result (and as an `error` on the
       // assistant message); classifyError turns them into a message the user can act on.
-      const text = result.result || this.turnState.apiError || `Claude Code error: ${result.subtype}`;
+      const text = result.result || this.turnState.apiError || result.errors?.join('; ') || `Claude Code error: ${result.subtype}`;
       if (result.usage) turn.push({ type: 'usage', usage: toUsage(result.usage) });
       this.finishTurn(failed ? classifyError(new Error(text), this.turnState.resetsAt) : undefined);
       return;
@@ -623,6 +649,7 @@ type ContentBlock =
 /** The tool inputs we show (built-in tools, and the harness MCP tools). */
 type ToolInput = {
   query?: string; url?: string; file_path?: string; pattern?: string; command?: string;
+  page?: string; title?: string; from?: string; to?: string; path?: string;
   nodeId?: string; question?: string; branches?: { title?: string; prompt?: string }[];
 };
 
@@ -632,6 +659,10 @@ function shownInput(name: string, input: ToolInput): string {
   if (name === 'fork_branches') {
     return (input.branches ?? []).map((b) => b.title || b.prompt?.split('\n')[0] || '').join(' · ');
   }
+  if (name === 'read_page' || name === 'suggest_edit') return input.page ?? '';
+  if (name === 'suggest_page') return input.title ?? '';
+  if (name === 'suggest_move') return `${input.from ?? ''} → ${input.to ?? ''}`;
+  if (name === 'suggest_folder') return input.path ?? '';
   return input.query ?? input.url ?? input.file_path ?? input.pattern ?? input.command ?? '';
 }
 
@@ -648,6 +679,8 @@ type ResultEvent = {
   subtype: string;
   is_error?: boolean;
   result?: string;
+  /** What went wrong, when the run failed before the model answered (then there is no `result`). */
+  errors?: string[];
   session_id?: string;
   usage?: CliUsage;
 };

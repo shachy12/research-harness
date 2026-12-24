@@ -6,6 +6,8 @@ import type {
   ForkBody,
   GitBranches,
   GraphResponse,
+  KnowledgeBase,
+  KnowledgePageContent,
   MergeBody,
   MergePreview,
   ModelSettingsBody,
@@ -22,6 +24,7 @@ import type {
 } from '@harness/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
+import { saveOpenPages } from '@/features/knowledge/pageSaver'
 import { api } from './client'
 
 // Query keys: what each piece of cached server data is called.
@@ -33,6 +36,7 @@ export const keys = {
   changes: (nodeId: string) => ['changes', nodeId] as const,
   files: (nodeId: string) => ['files', nodeId] as const,
   branches: (projectId: string) => ['branches', projectId] as const,
+  knowledge: (projectId: string) => ['knowledge', projectId] as const,
   sandbox: ['sandbox'] as const,
   sandboxBuild: (projectId: string) => ['sandbox-build', projectId] as const,
 }
@@ -222,7 +226,99 @@ export function useRefreshAll() {
     queryClient.invalidateQueries({ queryKey: ['node'] }),
     queryClient.invalidateQueries({ queryKey: ['changes'] }),
     queryClient.invalidateQueries({ queryKey: ['files'] }),
+    queryClient.invalidateQueries({ queryKey: ['knowledge'] }),
   ])
+}
+
+/** How often the knowledge base reloads on screen: replies suggest changes, and its files can be edited elsewhere. */
+const KNOWLEDGE_MS = 4000
+
+/** The knowledge base's pages and the suggestions waiting for the user. `live`: it is on screen. */
+export function useKnowledge(projectId: string, live: boolean) {
+  return useQuery({
+    queryKey: keys.knowledge(projectId),
+    queryFn: ({ signal }) => api.get<KnowledgeBase>(`/projects/${projectId}/knowledge`, signal),
+    staleTime: 0,
+    refetchInterval: live ? KNOWLEDGE_MS : false,
+  })
+}
+
+export function useKnowledgePage(projectId: string, path: string) {
+  return useQuery({
+    queryKey: [...keys.knowledge(projectId), 'page', path],
+    queryFn: ({ signal }) => api.get<KnowledgePageContent>(`/projects/${projectId}/knowledge/page?path=${encodeURIComponent(path)}`, signal),
+    staleTime: 0,
+    refetchInterval: KNOWLEDGE_MS,
+  })
+}
+
+/** Change the knowledge base, then load it (and the graph's count of suggestions) again. */
+function useKnowledgeMutation<V, R>(projectId: string, mutationFn: (value: V) => Promise<R>) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn,
+    onSettled: () => Promise.all([
+      queryClient.invalidateQueries({ queryKey: keys.knowledge(projectId) }),
+      queryClient.invalidateQueries({ queryKey: keys.graph(projectId) }),
+    ]),
+  })
+}
+
+/** Accept a suggestion; `newText`: the user's own wording instead of the suggested one. */
+export const useAcceptSuggestion = (projectId: string) =>
+  useKnowledgeMutation(projectId, async ({ id, ...reworded }: { id: string; newText?: string; oldText?: string }) => {
+    await saveOpenPages()
+    return api.post<KnowledgePageContent | null>(`/projects/${projectId}/knowledge/suggestions/${id}/accept`, reworded)
+  })
+
+export const useRejectSuggestion = (projectId: string) =>
+  useKnowledgeMutation(projectId, (id: string) => api.post<{ ok: true }>(`/projects/${projectId}/knowledge/suggestions/${id}/reject`))
+
+/** Save an edited page; refused if it changed since `base`, the text the edit started from. */
+export function useSavePage(projectId: string) {
+  const queryClient = useQueryClient()
+  const pageKey = (path: string) => [...keys.knowledge(projectId), 'page', path]
+  return useMutation({
+    mutationFn: (body: { path: string; content: string; base: string }) =>
+      api.put<KnowledgePageContent>(`/projects/${projectId}/knowledge/page`, body),
+    onSuccess: async (page) => {
+      // A reload that started before the save would bring the old text back, looking like someone else's change.
+      await queryClient.cancelQueries({ queryKey: pageKey(page.path) })
+      queryClient.setQueryData(pageKey(page.path), page)
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: keys.knowledge(projectId) }),
+  })
+}
+
+export const useCreatePage = (projectId: string) =>
+  useKnowledgeMutation(projectId, (body: { title: string; folder: string }) =>
+    api.post<KnowledgePageContent>(`/projects/${projectId}/knowledge/page`, body))
+
+export const useCreateFolder = (projectId: string) =>
+  useKnowledgeMutation(projectId, (body: { name: string; folder: string }) =>
+    api.post<{ path: string }>(`/projects/${projectId}/knowledge/folder`, body))
+
+export const useDeleteFolder = (projectId: string) =>
+  useKnowledgeMutation(projectId, (path: string) =>
+    api.del<{ ok: true }>(`/projects/${projectId}/knowledge/folder?path=${encodeURIComponent(path)}`))
+
+/** Move and/or rename a page or folder (`from`: a folder ends in `/`). Resolves with its new path. */
+export const useMovePage = (projectId: string) =>
+  useKnowledgeMutation(projectId, async (body: { from: string; folder?: string; name?: string }) => {
+    await saveOpenPages() // what is being typed belongs to the page before it moves
+    return api.post<{ path: string }>(`/projects/${projectId}/knowledge/move`, body)
+  })
+
+export const useDeletePage = (projectId: string) =>
+  useKnowledgeMutation(projectId, (path: string) =>
+    api.del<{ ok: true }>(`/projects/${projectId}/knowledge/page?path=${encodeURIComponent(path)}`))
+
+/** Open the knowledge base's folder in VS Code. Failures show as a toast. */
+export function useOpenKnowledge(projectId: string) {
+  return useMutation({
+    mutationFn: () => api.post<{ ok: true }>(`/projects/${projectId}/knowledge/open-in-editor`),
+    onError: (err) => toast.error(err.message),
+  })
 }
 
 /** What creating a project on this folder does in git (empty: nothing to check). */

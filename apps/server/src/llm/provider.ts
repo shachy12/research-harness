@@ -102,6 +102,8 @@ export interface LLMProvider {
   readonly kind: string;
   /** The provider can let the model edit files (see `ReplyContext.edit`). */
   readonly canEdit: boolean;
+  /** Whether a session it reported can still be continued (`workDir`: the project's folder). Absent: always. */
+  hasSession?(sessionId: string, workDir: string): boolean;
   /** The models the pickers offer (may ask the provider's API). */
   models(): Promise<ModelCatalog>;
   /** Stream the assistant's reply to the new message. */

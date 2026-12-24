@@ -1,0 +1,31 @@
+/* The tabs' look, in our colours. */
+.dockview-theme-harness {
+  --dv-group-view-background-color: var(--background);
+  --dv-tabs-and-actions-container-background-color: var(--muted);
+  --dv-tabs-and-actions-container-height: 34px;
+  --dv-tabs-and-actions-container-font-size: 13px;
+  --dv-activegroup-visiblepanel-tab-background-color: var(--background);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--background);
+  --dv-activegroup-hiddenpanel-tab-background-color: transparent;
+  --dv-inactivegroup-hiddenpanel-tab-background-color: transparent;
+  --dv-activegroup-visiblepanel-tab-color: var(--foreground);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--foreground);
+  --dv-activegroup-hiddenpanel-tab-color: var(--muted-foreground);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--muted-foreground);
+  --dv-tab-divider-color: var(--border);
+  --dv-separator-border: var(--border);
+  --dv-paneview-active-outline-color: transparent;
+  --dv-drag-over-background-color: color-mix(in oklch, var(--primary) 25%, transparent);
+  --dv-drag-over-border-color: var(--primary);
+  --dv-sash-color: transparent;
+  --dv-active-sash-color: var(--primary);
+  --dv-active-sash-transition-duration: 0.1s;
+  --dv-active-sash-transition-delay: 0.15s;
+  --dv-tabs-container-scrollbar-color: var(--muted-foreground);
+  --dv-icon-hover-background-color: var(--accent);
+  /* Above the page, below our dialogs and menus. */
+  --dv-overlay-z-index: 10;
+}
+.dockview-theme-harness .dv-tab { padding: 0; cursor: grab; }
+/* The tab behind another one is hidden with `visibility`, which the graph's cards undo for themselves. */
+.dockview-theme-harness .dv-render-overlay[style*='visibility: hidden'] { clip-path: inset(100%); }
