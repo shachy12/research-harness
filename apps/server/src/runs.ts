@@ -88,6 +88,8 @@ export interface RunOptions {
   askLimit?: number;
   /** How long a question waits for the user's approval before it counts as unanswered. */
   approvalTimeoutMs?: number;
+  /** How long to wait before the automatic second try of a model call that failed. */
+  retryDelayMs?: number;
   /** Runs sandboxed nodes (default: the stand-in that runs nothing, for tests). */
   sandbox?: Sandbox;
   /** Without it, models aren't told when knowledge base pages they read change. */
@@ -103,6 +105,7 @@ interface Pending {
 export const DEFAULT_ASK_LIMIT = 3;
 // The CLI gives up on an MCP tool call after 30 minutes (the timeout in its --mcp-config).
 const APPROVAL_TIMEOUT_MS = 25 * 60_000;
+const RETRY_DELAY_MS = 1000;
 
 /**
  * Runs model replies on the server, one per node at a time, independent of any open page.
@@ -136,6 +139,7 @@ export class RunManager {
   private readonly mcpUrl: (nodeId: string) => string | null;
   readonly askLimit: number;
   private readonly approvalTimeoutMs: number;
+  private readonly retryDelayMs: number;
   readonly sandbox: Sandbox;
   private readonly knowledge: Knowledge | null;
 
@@ -147,6 +151,7 @@ export class RunManager {
     this.mcpUrl = options.mcpUrl ?? (() => null);
     this.askLimit = options.askLimit ?? DEFAULT_ASK_LIMIT;
     this.approvalTimeoutMs = options.approvalTimeoutMs ?? APPROVAL_TIMEOUT_MS;
+    this.retryDelayMs = options.retryDelayMs ?? RETRY_DELAY_MS;
     this.sandbox = options.sandbox ?? new FakeSandbox();
     this.knowledge = options.knowledge ?? null;
   }
@@ -292,7 +297,7 @@ export class RunManager {
     };
     const upto = messages.length;
     const draft = this.sandboxFor(node)
-      .then((sandbox) => this.llm.draftResult({ ...ctx, sandbox }, signal))
+      .then((sandbox) => this.twice(() => this.llm.draftResult({ ...ctx, sandbox }, signal), signal))
       .then((result) => {
         this.repo.setResult(nodeId, result, upto);
         return { nodeId, upto, result };
@@ -396,7 +401,7 @@ export class RunManager {
       };
       const abort = new AbortController();
       const promise = this.sandboxFor(parent)
-        .then((sandbox) => this.llm.compact({ ...ctx, sandbox }, abort.signal))
+        .then((sandbox) => this.twice(() => this.llm.compact({ ...ctx, sandbox }, abort.signal), abort.signal))
         .then((text) => {
           this.repo.saveCompact(parent.id, upto, text);
           return text;
@@ -761,15 +766,31 @@ export class RunManager {
     return { ...ctx, message: [...notes, ctx.message].join('\n\n') };
   }
 
+  /**
+   * Run a model call, and once more if it fails: Claude Code sometimes fails to start and works the
+   * second time. Not again if it was stopped or trying again can't help. `startOver` clears what the
+   * first try left; false: it got too far to be tried again.
+   */
+  private async twice<T>(work: () => Promise<T>, signal: AbortSignal, startOver: () => boolean = () => true): Promise<T> {
+    try {
+      return await work();
+    } catch (err) {
+      const { kind } = classifyError(err);
+      if (signal.aborted || kind === 'usage_limit' || kind === 'billing' || !startOver()) throw err;
+      console.warn('[retry] a model call failed, trying once more:', err);
+      await new Promise((resolve) => setTimeout(resolve, this.retryDelayMs));
+      if (signal.aborted) throw err;
+      return work();
+    }
+  }
+
   private async execute(run: Run, baseCtx: ReplyContext, pending: Pending): Promise<void> {
     const emit = (event: ChatStreamEvent) => this.emit(run, event);
     let failure: ProviderError | null = null;
     let ctx = baseCtx;
+    const hasContent = () => run.text !== '' || run.toolCalls.size > 0;
 
-    try {
-      ctx = this.withKnowledgeNews(run, await this.prepare(run, baseCtx, pending));
-      // Stopped while the files were being prepared: the provider would never see that abort.
-      if (run.abort.signal.aborted) throw new Error('Stopped before the model started.');
+    const reply = async () => {
       for await (const event of this.llm.streamReply(ctx, run.abort.signal)) {
         if (event.type === 'session') {
           run.sessionId = event.sessionId;
@@ -797,6 +818,19 @@ export class RunManager {
           emit({ type: 'delta', text: event.text });
         }
       }
+    };
+
+    try {
+      ctx = this.withKnowledgeNews(run, await this.prepare(run, baseCtx, pending));
+      // Stopped while the files were being prepared: the provider would never see that abort.
+      if (run.abort.signal.aborted) throw new Error('Stopped before the model started.');
+      await this.twice(reply, run.abort.signal, () => {
+        if (hasContent()) return false; // part of the reply arrived: it is kept as it is
+        run.sessionId = null;
+        run.thinking = false;
+        run.activity = 'Starting';
+        return true;
+      });
     } catch (err) {
       if (!run.abort.signal.aborted) {
         console.error(`[run] node ${run.nodeId}:`, err);
@@ -820,12 +854,11 @@ export class RunManager {
     // mid-reply, so restoring it brings the reply back; not if the node is gone, e.g. the project
     // was reset).
     this.runs.delete(run.nodeId);
-    const hasContent = run.text !== '' || run.toolCalls.size > 0;
     const node = this.repo.getNode(run.nodeId, { includeDeleted: true });
     // Keep the session only if the reply got somewhere. A first reply that failed before writing
     // anything leaves no session behind, so a retry starts that conversation over cleanly.
-    if (node && run.sessionId && (hasContent || !failure)) this.repo.setSessionId(run.nodeId, run.sessionId);
-    const saved = hasContent && node
+    if (node && run.sessionId && (hasContent() || !failure)) this.repo.setSessionId(run.nodeId, run.sessionId);
+    const saved = hasContent() && node
       ? this.repo.addMessage(run.nodeId, 'assistant', run.text, { toolCalls: [...run.toolCalls.values()], model: run.model, forkProposal: run.proposal, sandboxed: ctx.sandbox != null })
       : null;
 

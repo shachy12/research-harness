@@ -37,8 +37,9 @@ class FakeProvider implements LLMProvider {
   }
   requests: ChatRequest[] = [];
   private gate: (() => void) | null = null;
-  /** The next reply fails with this error, after reporting its session. */
+  /** The next reply fails with this error, after reporting its session (the automatic second try too, `failTimes` = 2). */
   failNext: Error | null = null;
+  failTimes = 1;
   /** What suggestTitle answers (null: the provider can't suggest titles). */
   title: string | null = null;
   titleCalls = 0;
@@ -56,7 +57,7 @@ class FakeProvider implements LLMProvider {
     yield { type: 'session', sessionId: 'session-1' };
     yield { type: 'model', model: 'fake-model' };
     const failure = this.failNext;
-    this.failNext = null;
+    if (--this.failTimes <= 0) this.failNext = null;
     if (failure) throw failure;
     yield { type: 'thinking' };
     if (message.includes('search')) {
@@ -177,7 +178,7 @@ beforeEach(() => {
   repo.createProject('default', 'Test', 'Main thread');
   llm = new FakeProvider();
   workspaces = new Workspaces(mkdtempSync(path.join(tmpdir(), 'harness-app-')));
-  app = createApp({ repo, llm, workspaces });
+  app = createApp({ repo, llm, workspaces, retryDelayMs: 1 });
   rootId = repo.listNodes('default')[0].id;
 });
 
@@ -676,10 +677,12 @@ describe('API', () => {
     it('a compact that fails stops with a reason, and Retry starts it again', async () => {
       await chat(rootId, 'Scope it');
       const failing = llm.compact.bind(llm);
-      llm.compact = async () => { throw new Error('boom'); };
+      let tries = 0;
+      llm.compact = async () => { tries++; throw new Error('boom'); };
       const { data: [a] } = await call<DagNode[]>('POST', `/nodes/${rootId}/fork`, { branches: [{ prompt: 'A', compact: true }] });
       await settle(a.id);
       expect((await detail(a.id)).compacting).toMatchObject({ running: false, error: expect.stringContaining('Could not write the compact') });
+      expect(tries).toBe(2); // tried again once by itself
       llm.compact = failing;
       expect((await call('POST', `/nodes/${a.id}/retry`)).status).toBe(200);
       await settle(a.id);
@@ -1052,8 +1055,57 @@ describe('API', () => {
     expect((await call('POST', `/nodes/${rootId}/retry`)).status).toBe(409);
   });
 
+  it('tries a reply that failed to start once more by itself', async () => {
+    llm.failNext = new Error('Claude Code stopped unexpectedly (exit code 1)');
+    const events = await chat(rootId, 'Scope it');
+    expect(events.map((e) => e.type)).not.toContain('error');
+    expect(events.at(-1)?.type).toBe('done');
+    expect(llm.contexts.map((c) => c.message)).toEqual(['Scope it', 'Scope it']);
+    const d = await detail(rootId);
+    expect(d.messages.map((m) => [m.role, m.content])).toEqual([['user', 'Scope it'], ['assistant', 'Hello there']]);
+  });
+
+  it('reports a reply that failed twice, and does not try a reached limit again', async () => {
+    llm.failNext = new Error('boom');
+    llm.failTimes = 2;
+    expect((await chat(rootId, 'Scope it')).at(-1)).toMatchObject({ type: 'error', kind: 'other', error: 'boom' });
+    expect(llm.contexts).toHaveLength(2);
+    expect((await detail(rootId)).node.sessionId).toBeNull();
+
+    llm.failNext = new Error("You've hit your limit · resets 5pm");
+    llm.failTimes = 1;
+    await call('POST', `/nodes/${rootId}/retry`);
+    await settle(rootId);
+    expect(llm.contexts).toHaveLength(3);
+  });
+
+  it('keeps a reply that failed halfway instead of starting it over', async () => {
+    const stream = llm.streamReply.bind(llm);
+    llm.streamReply = async function* (ctx, signal) {
+      for await (const event of stream(ctx, signal)) {
+        yield event;
+        if (event.type === 'text') throw new Error('boom');
+      }
+    };
+    expect((await chat(rootId, 'Scope it')).at(-1)).toMatchObject({ type: 'error', error: 'boom' });
+    expect(llm.contexts).toHaveLength(1);
+    expect((await detail(rootId)).messages.map((m) => m.content)).toEqual(['Scope it', 'Hello ']);
+  });
+
+  it('does not try again after Stop', async () => {
+    app = createApp({ repo, llm, workspaces, retryDelayMs: 50 });
+    llm.failNext = new Error('boom');
+    const sending = chat(rootId, 'Scope it');
+    while (llm.contexts.length === 0) await new Promise((r) => setTimeout(r, 1));
+    await call('POST', `/nodes/${rootId}/stop`);
+    expect((await sending).at(-1)).toMatchObject({ type: 'error', error: 'Stopped before any reply arrived.' });
+    expect(llm.contexts).toHaveLength(1);
+    expect((await detail(rootId)).node.sessionId).toBeNull();
+  });
+
   it('says plainly when Claude is not signed in', async () => {
     llm.failNext = new Error('Invalid API key · Please run /login');
+    llm.failTimes = 2;
     const events = await chat(rootId, 'Scope it');
     expect(events.at(-1)).toMatchObject({ type: 'error', kind: 'auth', error: expect.stringContaining('not signed in') });
   });
