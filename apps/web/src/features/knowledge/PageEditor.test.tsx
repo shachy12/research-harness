@@ -135,6 +135,22 @@ it('shows a suggestion in the text with a card below its block, and one whose te
   })
 })
 
+it('keeps a suggestion in the text when the one next to it is accepted and the list loads before the page', async () => {
+  const [heading, words] = [suggestion('s1', '## More', 'New.\n\n## More'), suggestion('s2', 'gamma delta', 'gamma epsilon')]
+  disk = '# Keys\n\nSome gamma delta.\n\n## More\n\nEnd.\n'
+  const { container, show } = open([heading, words], disk)
+  const cards = () => container.querySelectorAll('.ProseMirror .suggestion-holder section')
+  await waitFor(() => expect(cards()).toHaveLength(2))
+  const left = [words]
+  show(disk, left)
+  await waitFor(() => expect(cards()).toHaveLength(1))
+  disk = disk.replace('## More', 'New.\n\n## More')
+  show(disk, left)
+  await waitFor(() => expect(container.querySelector('.ProseMirror')?.textContent).toContain('New.'))
+  await waitFor(() => expect(cards()).toHaveLength(1))
+  expect(container.querySelector('.ProseMirror ins')?.textContent).toBe('epsilon')
+})
+
 it('draws suggested rows, items and blocks where they would go, leaving the page as it is', async () => {
   const { container } = open([
     suggestion('row', '|1|$x^2$|', '|1|$y^2$|\n|2|new|'),
