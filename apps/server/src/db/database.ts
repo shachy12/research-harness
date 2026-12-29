@@ -220,6 +220,27 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE suggestions_new RENAME TO suggestions;
   CREATE INDEX suggestions_by_project ON suggestions(project_id, status);
   `,
+  // 21: plugins (plugins/plugins.ts). Which ones a project uses, and their data: JSON documents by
+  // key, a node's or (node_id NULL) the project's. `version` counts a document's changes, so a
+  // change made to an older version is noticed.
+  `
+  CREATE TABLE project_plugins (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    plugin     TEXT NOT NULL,
+    PRIMARY KEY (project_id, plugin)
+  );
+  CREATE TABLE plugin_data (
+    plugin     TEXT NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    node_id    TEXT REFERENCES nodes(id) ON DELETE CASCADE,
+    key        TEXT NOT NULL,
+    value      TEXT NOT NULL,
+    version    INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE UNIQUE INDEX plugin_data_place ON plugin_data(plugin, project_id, COALESCE(node_id, ''), key);
+  CREATE INDEX plugin_data_by_node ON plugin_data(node_id);
+  `,
 ];
 
 /**

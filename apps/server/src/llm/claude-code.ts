@@ -13,6 +13,7 @@ import { dockerEnv, runDocker } from '../sandbox/docker.ts';
 import { SESSION_ID, mountSpec } from '../sandbox/paths.ts';
 import { CONTAINER_HOME } from '../sandbox/service.ts';
 import { copySessionBack, copySessionIn, findSession, hostClaudeDir } from '../sandbox/sessions.ts';
+import { pluginInput } from '../plugins/plugins.ts';
 import { STUB_DIR, stubMcpConfig } from '../sandbox/stub.ts';
 import type { LLMProvider, ModelCatalog, ReplyContext, ReplyEvent, SandboxRun, TokenUsage } from './provider.ts';
 import { TITLE_SYSTEM_PROMPT, titleRequest } from './title.ts';
@@ -97,6 +98,11 @@ const TOOL_NAMES: Record<string, string> = {
   [`mcp__${HARNESS_MCP}__suggest_move`]: 'suggest_move',
   [`mcp__${HARNESS_MCP}__suggest_folder`]: 'suggest_folder',
 };
+
+/** The name a call is shown with (undefined: not shown). A plugin's tool keeps its own: `mindmap_add`. */
+function toolName(name: string): string | undefined {
+  return TOOL_NAMES[name] ?? (name.startsWith(`mcp__${HARNESS_MCP}__`) ? name.slice(`mcp__${HARNESS_MCP}__`.length) : undefined);
+}
 
 /**
  * The environment for the CLI: ours, unchanged, so whatever the user set for the CLI (Bedrock,
@@ -653,6 +659,8 @@ type ToolInput = {
   nodeId?: string; question?: string; branches?: { title?: string; prompt?: string }[];
 };
 
+const isPluginTool = (name: string) => !Object.values(TOOL_NAMES).includes(name);
+
 /** What a tool call shows as its input. */
 function shownInput(name: string, input: ToolInput): string {
   if (name === 'ask_node') return input.question ?? '';
@@ -663,6 +671,7 @@ function shownInput(name: string, input: ToolInput): string {
   if (name === 'suggest_page') return input.title ?? '';
   if (name === 'suggest_move') return `${input.from ?? ''} → ${input.to ?? ''}`;
   if (name === 'suggest_folder') return input.path ?? '';
+  if (isPluginTool(name)) return pluginInput(input);
   return input.query ?? input.url ?? input.file_path ?? input.pattern ?? input.command ?? '';
 }
 
@@ -764,8 +773,8 @@ export function mapEvent(event: CliEvent, state: TurnState): ReplyEvent[] {
     }
     const out: ReplyEvent[] = [];
     for (const block of event.message.content) {
-      if (block.type === 'tool_use' && 'name' in block && TOOL_NAMES[block.name]) {
-        const name = TOOL_NAMES[block.name];
+      const name = block.type === 'tool_use' && 'name' in block ? toolName(block.name) : undefined;
+      if (name && block.type === 'tool_use' && 'name' in block) {
         const call: ToolCall = { id: block.id, name, input: shownInput(name, block.input), status: 'running', results: [] };
         // The title is filled in by the run manager, which knows the graph.
         if (name === 'ask_node' && block.input.nodeId) call.node = { id: block.input.nodeId, title: '' };
@@ -776,6 +785,7 @@ export function mapEvent(event: CliEvent, state: TurnState): ReplyEvent[] {
         if (!call) continue;
         const text = typeof block.content === 'string' ? block.content : block.content.map((c) => c.text ?? '').join('\n');
         if (call.name === 'shell') call.output = text.length > SHELL_OUTPUT_CHARS ? `…${text.slice(-SHELL_OUTPUT_CHARS)}` : text;
+        if (isPluginTool(call.name)) call.output = text.slice(0, SHELL_OUTPUT_CHARS);
         if (call.name === 'ask_node') call.output = text.length > ANSWER_CHARS ? `${text.slice(0, ANSWER_CHARS)}…` : text;
         if (block.is_error) {
           call.status = 'error';

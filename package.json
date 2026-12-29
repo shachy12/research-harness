@@ -4,17 +4,19 @@
   "type": "module",
   "workspaces": [
     "apps/*",
-    "packages/*"
+    "packages/*",
+    "plugins/*"
   ],
   "scripts": {
-    "dev": "concurrently -k -n server,web -c blue,green \"npm run dev -w @harness/server\" \"npm run dev -w @harness/web\"",
+    "dev": "concurrently -k -n server,web,plugins -c blue,green,magenta \"npm run dev -w @harness/server\" \"npm run dev -w @harness/web\" \"npm run dev -w @harness/plugin-mindmap\"",
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present",
-    "desktop": "npm run build -w @harness/web && npm start -w @harness/desktop",
-    "desktop:dev": "concurrently -k -n web,app -c green,magenta \"npm run dev -w @harness/web\" \"npm run dev -w @harness/desktop\"",
-    "desktop:dist": "npm run dist -w @harness/desktop"
+    "desktop": "npm run build:plugins && npm run build -w @harness/web && npm start -w @harness/desktop",
+    "desktop:dev": "npm run build:plugins && concurrently -k -n web,app -c green,magenta \"npm run dev -w @harness/web\" \"npm run dev -w @harness/desktop\"",
+    "desktop:dist": "npm run dist -w @harness/desktop",
+    "build:plugins": "npm run build -w @harness/plugin-mindmap"
   },
   "devDependencies": {
     "concurrently": "^10.0.5",

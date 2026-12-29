@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { type Attachment, type BranchResult, type DagNode, type DeletedNode, type Effort, type ForkProposal, type MergedResult, type Message, type NodeStatus, type Project, type Role, type SandboxSettings, type Suggestion, type TitleSource, type ToolCall, DEFAULT_SANDBOX_SETTINGS, sandboxSettingsSchema } from '@harness/shared';
+import { type Attachment, type BranchResult, type DagNode, type DeletedNode, type Effort, type ForkProposal, type MergedResult, type Message, type NodeStatus, type PluginDocument, type Project, type Role, type SandboxSettings, type SavedPluginDocument, type Suggestion, type TitleSource, type ToolCall, DEFAULT_SANDBOX_SETTINGS, sandboxSettingsSchema } from '@harness/shared';
 import { GraphSnapshot } from '../dag/graph.ts';
 import { transaction } from './database.ts';
 
@@ -231,6 +231,13 @@ export class Repository {
        SELECT ?, page, version, ${input.parentIds.length > 1 ? 'NULL' : 'told_version'}, read_at FROM page_reads
        WHERE node_id IN (SELECT value FROM json_each(?)) ORDER BY read_at`);
     inherit.run(id, JSON.stringify(input.parentIds));
+    // A branch gets its own copy of the plugins' data as it is now (a merge node starts with none).
+    if (input.parentIds.length === 1) {
+      this.db
+        .prepare(`INSERT INTO plugin_data (plugin, project_id, node_id, key, value, version, updated_at)
+                  SELECT plugin, project_id, ?, key, value, version, updated_at FROM plugin_data WHERE node_id = ?`)
+        .run(id, input.parentIds[0]);
+    }
     return this.getNode(id)!;
   }
 
@@ -491,6 +498,64 @@ export class Repository {
   markPagesTold(nodeId: string, pages: { page: string; version: string }[]): void {
     const update = this.db.prepare('UPDATE page_reads SET told_version = ? WHERE node_id = ? AND page = ?');
     for (const p of pages) update.run(p.version, nodeId, p.page);
+  }
+
+  // ---- plugins (see plugins/plugins.ts) ----
+
+  enabledPlugins(projectId: string): string[] {
+    const rows = this.db.prepare('SELECT plugin FROM project_plugins WHERE project_id = ? ORDER BY plugin').all(projectId);
+    return (rows as unknown as { plugin: string }[]).map((r) => r.plugin);
+  }
+
+  setPluginEnabled(projectId: string, plugin: string, enabled: boolean): void {
+    this.db
+      .prepare(enabled ? 'INSERT OR IGNORE INTO project_plugins (project_id, plugin) VALUES (?, ?)' : 'DELETE FROM project_plugins WHERE project_id = ? AND plugin = ?')
+      .run(projectId, plugin);
+  }
+
+  /** Whether any project uses the plugin. */
+  pluginInUse(plugin: string): boolean {
+    return this.db.prepare('SELECT 1 FROM project_plugins WHERE plugin = ?').get(plugin) !== undefined;
+  }
+
+  /** `nodeId` null: a document of the project's. */
+  getPluginDocument(plugin: string, at: { projectId: string; nodeId: string | null; key: string }): PluginDocument {
+    const row = this.db
+      .prepare('SELECT value, version FROM plugin_data WHERE plugin = ? AND project_id = ? AND node_id IS ? AND key = ?')
+      .get(plugin, at.projectId, at.nodeId, at.key) as { value: string; version: number } | undefined;
+    return row ? { value: JSON.parse(row.value), version: row.version } : { value: null, version: 0 };
+  }
+
+  /** Save a document if it is still at `version` (0: there was none); otherwise the answer is what is there. */
+  setPluginDocument(plugin: string, at: { projectId: string; nodeId: string | null; key: string }, value: unknown, version: number): SavedPluginDocument {
+    return this.transaction(() => {
+      const current = this.getPluginDocument(plugin, at);
+      if (current.version !== version) return { ...current, saved: false };
+      const json = JSON.stringify(value);
+      if (version === 0) {
+        this.db
+          .prepare('INSERT INTO plugin_data (plugin, project_id, node_id, key, value, version, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?)')
+          .run(plugin, at.projectId, at.nodeId, at.key, json, now());
+      } else {
+        this.db
+          .prepare('UPDATE plugin_data SET value = ?, version = version + 1, updated_at = ? WHERE plugin = ? AND project_id = ? AND node_id IS ? AND key = ?')
+          .run(json, now(), plugin, at.projectId, at.nodeId, at.key);
+      }
+      return { value, version: version + 1, saved: true };
+    });
+  }
+
+  /** The version of each document a plugin has there, by key. */
+  pluginVersions(plugin: string, at: { projectId: string; nodeId: string | null }): Record<string, number> {
+    const rows = this.db
+      .prepare('SELECT key, version FROM plugin_data WHERE plugin = ? AND project_id = ? AND node_id IS ?')
+      .all(plugin, at.projectId, at.nodeId) as unknown as { key: string; version: number }[];
+    return Object.fromEntries(rows.map((r) => [r.key, r.version]));
+  }
+
+  /** Remove the node's documents named `key`, of every plugin. */
+  clearPluginDocuments(nodeId: string, key: string): void {
+    this.db.prepare('DELETE FROM plugin_data WHERE node_id = ? AND key = ?').run(nodeId, key);
   }
 
   /** Load a whole project into memory for the context logic. Projects are small enough for this. */

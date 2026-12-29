@@ -25,7 +25,7 @@ import { branchStartNote } from '../dag/prompt.ts';
 import type { SessionPlan } from '../dag/session.ts';
 import { ClaudeCodeProvider, findClaudeExecutable } from '../llm/claude-code.ts';
 import type { ReplyContext, TokenUsage } from '../llm/provider.ts';
-import { harnessMcpRoutes, standInTools } from '../tools/harness.ts';
+import { type PluginTools, harnessMcpRoutes, standInTools } from '../tools/harness.ts';
 
 const model = process.argv[2] ?? 'claude-haiku-4-5';
 const workDir = mkdtempSync(path.join(tmpdir(), 'harness-cache-check-'));
@@ -33,7 +33,14 @@ Object.assign(process.env, { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'check-cac
 const provider = new ClaudeCodeProvider({ command: findClaudeExecutable(), model, effort: 'high' });
 
 // The harness MCP server with stand-in tools: only its tool definitions matter here.
-const mcpApp = new Hono().basePath('/api').route('/mcp', harnessMcpRoutes(standInTools(() => 'No answer (cache check).'), () => true));
+// A plugin's tool, offered from step 7 on.
+let pluginOn = false;
+let pluginCalls = 0;
+const pluginTools: PluginTools = {
+  list: async () => pluginOn ? [{ name: 'check_code', description: 'Gives the secret check code.', inputSchema: { type: 'object', properties: {} } }] : [],
+  call: async (_node, _for, name) => (name === 'check_code' ? { text: `TOUCAN${++pluginCalls}`, isError: false } : null),
+};
+const mcpApp = new Hono().basePath('/api').route('/mcp', harnessMcpRoutes(standInTools(() => 'No answer (cache check).'), () => true, pluginTools));
 const mcpServer = serve({ fetch: mcpApp.fetch, port: 0, hostname: '127.0.0.1' });
 await new Promise((resolve) => mcpServer.once('listening', resolve));
 const mcpBase = `http://127.0.0.1:${(mcpServer.address() as AddressInfo).port}/api/mcp`;
@@ -53,8 +60,9 @@ function contextOf(nodeId: string, message: string, session: SessionPlan): Reply
   return { nodeId, workDir, message, session, request: { system: '', turns: [] }, model, effort: null, edit: { dir }, mcpUrl: `${mcpBase}/${nodeId}` };
 }
 
-async function reply(nodeId: string, message: string, session: SessionPlan) {
+async function reply(nodeId: string, message: string, session: SessionPlan, query = '') {
   const ctx = contextOf(nodeId, message, session);
+  ctx.mcpUrl += query;
   let usage: TokenUsage | null = null;
   let sessionId = '';
   let text = '';
@@ -131,6 +139,17 @@ const asked = await provider.askNode(
 );
 if (!asked.usage) throw new Error('no usage reported for ask_node');
 check(true, 'ask_node answered from the parent', asked.usage.cacheRead >= 0.8 * parentSize, asked.usage);
+
+// 7. A plugin was enabled: the node's process is restarted (its MCP address changed) and has the
+//    new tool. The tools come first in the prompt, so the conversation is read again once; the
+//    next restart finds it in the cache.
+pluginOn = true;
+const plugged = await reply('parent', 'Call the check_code tool and answer with just the code it gives.', { mode: 'resume', sessionId: goesOn.sessionId, preamble: null, transcript: [] }, '?tools=1');
+check(true, 'a new plugin\'s tool works in a resumed node', plugged.text.includes('TOUCAN1'), plugged.text.trim().slice(0, 80));
+console.log(`note  the reply after enabling a plugin (two model calls, for the tool): ${describe(plugged.usage)}`);
+provider.release('parent');
+const after = await reply('parent', 'Say OK.', { mode: 'resume', sessionId: goesOn.sessionId, preamble: null, transcript: [] }, '?tools=1');
+check(true, 'the reply after that, in a new process', after.usage.cacheRead >= 0.8 * parentSize, after.usage);
 
 provider.dispose();
 mcpServer.close();

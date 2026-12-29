@@ -422,22 +422,48 @@ function serverFor(tools: ToolHandlers, nodeId: string, chargeTo: string, reques
   return server;
 }
 
+/** The tools of a node's project's plugins (plugins/plugins.ts), served next to ours. */
+export interface PluginTools {
+  list(nodeId: string): Promise<unknown[]>;
+  /** Null: no plugin has a tool of that name. */
+  call(nodeId: string, chargeTo: string, name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<{ text: string; isError: boolean } | null>;
+}
+
+interface JsonRpc {
+  id?: string | number;
+  method?: string;
+  params?: { name?: string; arguments?: Record<string, unknown> };
+  result?: { tools?: unknown[] };
+}
+
 /**
  * `/api/mcp/:nodeId`: the MCP endpoint (Streamable HTTP) the node's Claude Code process connects to.
  * `?for=<node>`: the node was asked a question by that node's reply, and its own questions count there.
+ * `?tools=<version>` is only there to make the address differ when the plugins' tools do (RunManager).
  */
-export function harnessMcpRoutes(tools: ToolHandlers, hasNode: (id: string) => boolean) {
+export function harnessMcpRoutes(tools: ToolHandlers, hasNode: (id: string) => boolean, plugins?: PluginTools) {
   return new Hono().all('/:nodeId', async (c) => {
     // Only the CLI calls this. A web page always sends an Origin, so no page can call the tools.
     if (c.req.header('origin')) throw new HttpError(403, 'Not available to web pages');
     const nodeId = c.req.param('nodeId');
     const chargeTo = c.req.query('for') ?? nodeId;
     if (!hasNode(nodeId) || !hasNode(chargeTo)) throw notFound('Node');
+    // A plugin's tools have JSON Schemas of their own, which McpServer doesn't take: calls of them are
+    // answered here, and they are added at the end of the list (ours stay a prefix of it).
+    const asked = plugins && c.req.method === 'POST' ? ((await c.req.raw.clone().json().catch(() => null)) as JsonRpc | null) : null;
+    if (plugins && asked?.method === 'tools/call' && asked.params?.name) {
+      const answer = await plugins.call(nodeId, chargeTo, asked.params.name, asked.params.arguments ?? {}, c.req.raw.signal);
+      if (answer) return c.json({ jsonrpc: '2.0', id: asked.id, result: { content: [{ type: 'text', text: answer.text }], isError: answer.isError } });
+    }
     const server = serverFor(tools, nodeId, chargeTo, c.req.raw.signal);
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await server.connect(transport);
     try {
-      return await transport.handleRequest(c.req.raw);
+      const res = await transport.handleRequest(c.req.raw);
+      if (!plugins || asked?.method !== 'tools/list' || !res.ok) return res;
+      const body = (await res.json()) as JsonRpc;
+      body.result?.tools?.push(...(await plugins.list(nodeId)));
+      return c.json(body);
     } finally {
       await server.close();
     }
@@ -474,7 +500,8 @@ export type HarnessToolName = 'fork_branches' | 'ask_node' | 'list_pages' | 'rea
  */
 export async function callHarnessTool(
   url: string,
-  name: HarnessToolName,
+  /** One of ours, or a plugin's (`mindmap_add`). */
+  name: HarnessToolName | (string & {}),
   args: Record<string, unknown>,
   fetchFn: (req: Request) => Response | Promise<Response> = fetch,
 ): Promise<{ text: string; isError: boolean }> {

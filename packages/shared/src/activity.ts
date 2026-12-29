@@ -22,8 +22,17 @@ const TOOL_ACTIVITY: Record<string, string> = {
 /** Tools that act on one local file, shown by its name. */
 const FILE_TOOLS = new Set(['read_file', 'edit_file', 'write_file']);
 
+/** A plugin's tool in words, or null for our own: `mindmap_add_ideas` → "mindmap: add ideas". */
+export function pluginToolLabel(name: string): string | null {
+  const end = name.indexOf('_');
+  if (name in TOOL_ACTIVITY || end === -1) return null;
+  return `${name.slice(0, end)}: ${name.slice(end + 1).replaceAll('_', ' ')}`;
+}
+
 /** What a running tool call means, for progress indicators: "Searching the web: BIKE parameters", "Reading main.tex", "Editing main.tex". */
 export function toolActivity(call: ToolCall): string {
+  const plugin = pluginToolLabel(call.name);
+  if (plugin) return plugin;
   const what = TOOL_ACTIVITY[call.name] ?? 'Using a tool';
   if (FILE_TOOLS.has(call.name)) return `${what} ${call.input.split(/[\\/]/).pop()}`;
   if (call.name === 'ask_node') return `${what} "${call.node?.title || 'an earlier node'}"`;

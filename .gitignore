@@ -19,3 +19,4 @@ release/
 
 *.tgz
 apps/cli/web/
+apps/cli/plugins/

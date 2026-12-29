@@ -16,6 +16,7 @@ import type {
   NodeChanges,
   NodeDetail,
   NodeFiles,
+  PluginsResponse,
   Project,
   ProjectSummary,
   SandboxBuild,
@@ -37,6 +38,7 @@ export const keys = {
   files: (nodeId: string) => ['files', nodeId] as const,
   branches: (projectId: string) => ['branches', projectId] as const,
   knowledge: (projectId: string) => ['knowledge', projectId] as const,
+  plugins: (projectId: string) => ['plugins', projectId] as const,
   sandbox: ['sandbox'] as const,
   sandboxBuild: (projectId: string) => ['sandbox-build', projectId] as const,
 }
@@ -178,10 +180,10 @@ export function useRenameProject() {
 }
 
 /** Open the operating system's folder dialog (on this machine, via the server); null if cancelled. */
-export function usePickFolder() {
+export function usePickFolder(title = 'Choose the working folder') {
   return useMutation({
     mutationFn: (startIn?: string) =>
-      api.post<{ path: string | null }>('/system/pick-folder', { title: 'Choose the working folder', startIn }),
+      api.post<{ path: string | null }>('/system/pick-folder', { title, startIn }),
   })
 }
 
@@ -229,6 +231,36 @@ export function useRefreshAll() {
     queryClient.invalidateQueries({ queryKey: ['knowledge'] }),
   ])
 }
+
+/** The plugins there are, and which ones the project uses. */
+export function usePlugins(projectId: string) {
+  return useQuery({
+    queryKey: keys.plugins(projectId),
+    queryFn: ({ signal }) => api.get<PluginsResponse>(`/projects/${projectId}/plugins`, signal),
+  })
+}
+
+/** Something about plugins changed: the lists of every project may differ now. */
+function usePluginMutation<T, R>(projectId: string, mutationFn: (value: T) => Promise<R>) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn,
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['plugins'], predicate: (q) => q.queryKey[1] !== projectId })
+      return queryClient.invalidateQueries({ queryKey: keys.plugins(projectId) })
+    },
+    onError: (err) => toast.error(err.message),
+  })
+}
+
+export const useEnablePlugin = (projectId: string) =>
+  usePluginMutation(projectId, ({ id, enabled }: { id: string; enabled: boolean }) => api.put(`/projects/${projectId}/plugins/${id}`, { enabled }))
+export const useReloadPlugin = (projectId: string) =>
+  usePluginMutation(projectId, (id: string) => api.post<{ toolsChanged: boolean }>(`/plugins/${id}/reload`))
+export const useLinkPlugin = (projectId: string) =>
+  usePluginMutation(projectId, (folder: string) => api.post<{ id: string }>('/plugins/link', { folder }))
+export const useUnlinkPlugin = (projectId: string) =>
+  usePluginMutation(projectId, (folder: string) => api.post('/plugins/unlink', { folder }))
 
 /** How often the knowledge base reloads on screen: replies suggest changes, and its files can be edited elsewhere. */
 const KNOWLEDGE_MS = 4000

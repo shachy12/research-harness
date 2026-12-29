@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { startServer, type RunningServer } from '../../server/src/server.ts';
 import packageJson from '../package.json' with { type: 'json' };
@@ -90,7 +91,7 @@ async function main() {
     return;
   }
 
-  const options = { dataDir: data, dbFile, hostname: '127.0.0.1', webDir, version: packageJson.version };
+  const options = { dataDir: data, dbFile, hostname: '127.0.0.1', webDir, pluginsDir: fileURLToPath(new URL('../plugins', import.meta.url)), version: packageJson.version };
   let server: RunningServer;
   try {
     server = await startServer({ ...options, port });

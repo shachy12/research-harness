@@ -1,0 +1,10 @@
+{
+  "id": "mindmap",
+  "name": "Mindmap",
+  "description": "Your map of the project's ideas, next to the chats: you and the models of all its nodes add to it and change it.",
+  "version": "1.0.0",
+  "icon": "🧠",
+  "scope": "project",
+  "server": "dist/server.mjs",
+  "page": "dist/page/index.html"
+}

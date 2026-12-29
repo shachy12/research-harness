@@ -19,6 +19,7 @@ const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * "[test:ask <node id>]" asks that node through the harness MCP server; "[test:ask]" asks the first node a merge note lists.
  * "[test:page <title>]" suggests a knowledge base page with the rest of the message as its text; "[test:suggest <page>]" suggests
  * replacing the message's first "- " line with its second one in that page; "[test:move <from> -> <to>]" suggests a move.
+ * "[test:tool <name> <JSON arguments>]" calls a tool, e.g. a plugin's: [test:tool mindmap_add {"ideas": [{"text": "One"}]}].
  * It offers Claude's model ids so the pickers can be tried out, and says which one it was asked for.
  */
 export class PlaceholderProvider implements LLMProvider {
@@ -96,6 +97,8 @@ export class PlaceholderProvider implements LLMProvider {
     if (move && mcpUrl) {
       yield* this.harnessCall(mcpUrl, 'suggest_move', { from: move[1], to: move[2], reason: 'Placeholder test of a move.' }, `${move[1]} → ${move[2]}`);
     }
+    const tool = /\[test:tool (\w+) (\{.*\})\]/.exec(question);
+    if (tool && mcpUrl) yield* this.harnessCall(mcpUrl, tool[1], JSON.parse(tool[2]) as Record<string, unknown>, tool[2]);
     if (/search/i.test(question)) {
       // Some text first, then the search, then the rest: the chat shows the search in between.
       yield { type: 'text', text: 'Searching first (placeholder sample).\n\n' };
@@ -123,7 +126,7 @@ export class PlaceholderProvider implements LLMProvider {
   }
 
   /** Call a harness tool for real (over MCP) and show it as a tool row. */
-  private async *harnessCall(url: string, name: HarnessToolName, args: Record<string, unknown>, input: string, node?: ToolCall['node']): AsyncIterable<ReplyEvent> {
+  private async *harnessCall(url: string, name: HarnessToolName | (string & {}), args: Record<string, unknown>, input: string, node?: ToolCall['node']): AsyncIterable<ReplyEvent> {
     const call: ToolCall = { id: `${name}-${Date.now()}`, name, input, status: 'running', results: [], ...(node ? { node } : {}) };
     yield { type: 'tool', call };
     try {

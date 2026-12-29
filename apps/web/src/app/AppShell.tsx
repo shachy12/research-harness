@@ -1,7 +1,10 @@
-import { useEffect } from 'react'
+import { PuzzleIcon } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { Outlet, useParams } from 'react-router'
 import { useServerHealth } from '@/api/health'
 import { useProjects } from '@/api/queries'
+import { Button } from '@/components/ui/button'
+import { PluginsDialog } from '@/features/plugins/PluginsDialog'
 import { ProjectSidebar } from '@/features/projects/ProjectSidebar'
 import { rememberProject } from '@/features/projects/lastProject'
 import { UpdateNotice } from './UpdateNotice'
@@ -12,6 +15,8 @@ export function AppShell() {
   const status = health.isPending ? 'Connecting…' : health.data ? health.data.model : 'Server not reachable'
   const { projectId } = useParams()
   const project = useProjects().data?.find((p) => p.id === projectId)
+
+  const [pluginsOpen, setPluginsOpen] = useState(false)
 
   // Reopen this project next time, and name the browser tab after it.
   useEffect(() => {
@@ -33,6 +38,11 @@ export function AppShell() {
           {project && <span className="truncate text-sm text-muted-foreground">/ {project.name}</span>}
           <div className="ml-auto flex min-w-0 items-center gap-2">
             <UpdateNotice />
+            {project && (
+              <Button variant="ghost" size="sm" onClick={() => setPluginsOpen(true)} title="Tabs and tools to add to this project">
+                <PuzzleIcon /> Plugins
+              </Button>
+            )}
           </div>
           <span
             className={`shrink-0 truncate rounded-full border px-2.5 py-0.5 text-xs ${health.isError ? 'text-destructive' : 'text-muted-foreground'}`}
@@ -45,6 +55,7 @@ export function AppShell() {
           <Outlet />
         </main>
       </div>
+      {project && pluginsOpen && <PluginsDialog projectId={project.id} onClose={() => setPluginsOpen(false)} />}
     </div>
   )
 }
