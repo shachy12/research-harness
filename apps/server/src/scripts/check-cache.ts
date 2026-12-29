@@ -21,7 +21,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
-import { branchStartNote } from '../dag/prompt.ts';
+import { SYSTEM_PROMPT, branchStartNote } from '../dag/prompt.ts';
 import type { SessionPlan } from '../dag/session.ts';
 import { ClaudeCodeProvider, findClaudeExecutable } from '../llm/claude-code.ts';
 import type { ReplyContext, TokenUsage } from '../llm/provider.ts';
@@ -57,7 +57,7 @@ const forkOf = (sessionId: string, title: string): SessionPlan => ({ mode: 'fork
 function contextOf(nodeId: string, message: string, session: SessionPlan): ReplyContext {
   const dir = path.join(workDir, '.harness', 'work', nodeId);
   mkdirSync(dir, { recursive: true });
-  return { nodeId, workDir, message, session, request: { system: '', turns: [] }, model, effort: null, edit: { dir }, mcpUrl: `${mcpBase}/${nodeId}` };
+  return { nodeId, workDir, message, session, request: { system: SYSTEM_PROMPT, turns: [] }, model, effort: null, edit: { dir }, mcpUrl: `${mcpBase}/${nodeId}` };
 }
 
 async function reply(nodeId: string, message: string, session: SessionPlan, query = '') {

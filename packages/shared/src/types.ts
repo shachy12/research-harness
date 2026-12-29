@@ -14,6 +14,11 @@ export interface Project {
   archived: boolean;
   /** How its sandboxed nodes run (image, credentials, extra folders); see `DagNode.sandboxed`. */
   sandbox: SandboxSettings;
+  /**
+   * A project where Claude makes a plugin with the user: its folder is the plugin's. The id of the
+   * project it is made for (which may be deleted by now). Null: an ordinary project.
+   */
+  pluginFor: string | null;
   createdAt: string;
 }
 

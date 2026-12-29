@@ -26,6 +26,7 @@ import { cleanTitle } from './llm/title.ts';
 import { conflict, notFound } from './routes/errors.ts';
 import { containerPath } from './sandbox/paths.ts';
 import { FakeSandbox, type Sandbox } from './sandbox/service.ts';
+import { pluginPrompt } from './plugins/builder.ts';
 import type { Plugins } from './plugins/plugins.ts';
 import type { Workspaces } from './workspace.ts';
 import type { NodeWorktree, Worktrees } from './worktrees.ts';
@@ -169,6 +170,17 @@ export class RunManager {
     return this.sandbox.prepare(this.repo.getProject(node.projectId)!, node, null, () => {});
   }
 
+  /** The plugins, if the project is one where Claude makes a plugin. */
+  private makingPlugin(projectId: string): Plugins | null {
+    return this.repo.getProject(projectId)?.pluginFor != null ? this.plugins : null;
+  }
+
+  /** The system prompt of the project's nodes: the same for all of them, so they share the prompt cache. */
+  systemOf(projectId: string): string {
+    const making = this.makingPlugin(projectId);
+    return making ? pluginPrompt(making) : SYSTEM_PROMPT;
+  }
+
   isRunning(nodeId: string): boolean {
     return this.runs.has(nodeId);
   }
@@ -291,7 +303,7 @@ export class RunManager {
     const ctx: ReplyContext = {
       nodeId,
       workDir: this.workspaces.prepare(this.repo.getProject(node.projectId)!),
-      request: buildChatRequest(graph, nodeId, [{ role: 'user', content: DRAFT_RESULT_INSTRUCTION }]),
+      request: buildChatRequest(graph, nodeId, [{ role: 'user', content: DRAFT_RESULT_INSTRUCTION }], this.systemOf(node.projectId)),
       message: DRAFT_RESULT_INSTRUCTION,
       session: this.planFor(graph, nodeId),
       model: node.model,
@@ -392,7 +404,7 @@ export class RunManager {
       const ctx: ReplyContext = {
         nodeId: parent.id,
         workDir: this.workspaces.prepare(this.repo.getProject(parent.projectId)!),
-        request: { system: SYSTEM_PROMPT, turns: [...turns, { role: 'user', content: COMPACT_INSTRUCTION }] },
+        request: { system: this.systemOf(parent.projectId), turns: [...turns, { role: 'user', content: COMPACT_INSTRUCTION }] },
         message: COMPACT_INSTRUCTION,
         // The parent's session as it was at the fork (it goes on in a copy); without one, the transcript.
         session: branch.forkSession && this.hasSession(parent.projectId, branch.forkSession)
@@ -638,7 +650,7 @@ export class RunManager {
   private launch(node: DagNode, session: SessionPlan, pending: Pending): void {
     if (node.status === 'finished') this.repo.setStatus(node.id, 'open');
     const workDir = this.workspaces.prepare(this.repo.getProject(node.projectId)!);
-    const request = buildChatRequest(this.repo.snapshot(node.projectId), node.id);
+    const request = buildChatRequest(this.repo.snapshot(node.projectId), node.id, [], this.systemOf(node.projectId));
     const run: Run = {
       nodeId: node.id,
       projectId: node.projectId,
@@ -660,9 +672,11 @@ export class RunManager {
       abort: new AbortController(),
     };
     this.runs.set(node.id, run);
+    const making = this.makingPlugin(node.projectId);
     const ctx: ReplyContext = {
       nodeId: node.id, workDir, request, message: withAttachments(pending.content, pending.attachments), session,
       model: node.model, effort: node.effort, edit: null, mcpUrl: this.mcpUrl(node.id), sandbox: null,
+      ...(making ? { readable: [making.reference] } : {}),
     };
     void this.execute(run, ctx, pending);
   }

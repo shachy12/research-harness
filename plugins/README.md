@@ -13,6 +13,10 @@ Your own plugins live anywhere outside this repository. Turn plugins on per proj
 
 A plugin owns its data, its tab and its tools. It can't fork, send messages, merge, or use another plugin: **the model is what connects them**. To turn ideas of a mindmap into branches, ask in the chat; the model proposes the fork and you approve it.
 
+## Making one with Claude (experimental)
+
+**Plugins → Create with Claude…**: say what you need, and Claude writes the plugin with you in a chat of its own (a project in the sidebar, marked with a puzzle piece). Turn it on with the button under that chat, and go back there to change it. Claude can't see the tab, so tell it what looks or works wrong.
+
 ## Writing one
 
 Three files, no build step and no Harness code needed. This is a complete plugin, a list of open questions per node:
@@ -107,7 +111,23 @@ The page runs in a sandboxed frame: no network, no access to Harness or its stor
 
 ### With packages or TypeScript
 
-Bundle them, so the plugin runs without an `npm install`: see `mindmap/build.mjs` (esbuild, React). Harness never installs anything for a plugin.
+Harness never installs anything for a plugin, so bundle them: `npm install` the packages and `esbuild` in the plugin's folder, keep the sources in `src/`, and let `plugin.json` name the built files (`dist/server.mjs`, `dist/page/index.html`). A `build.mjs` for that:
+
+```js
+import fs from 'node:fs';
+import { build } from 'esbuild';
+
+fs.mkdirSync('dist/page', { recursive: true });
+fs.copyFileSync('src/page.html', 'dist/page/index.html'); // loads ./page.js as a module, and ./page.css if page.tsx imports CSS
+await build({ entryPoints: ['src/server.ts'], outfile: 'dist/server.mjs', bundle: true, platform: 'node', format: 'esm', target: 'node24' });
+await build({
+  entryPoints: ['src/page.tsx'], outfile: 'dist/page/page.js', bundle: true, minify: true, format: 'esm', target: 'es2023', jsx: 'automatic',
+  external: ['/api/plugins/page.js'], // Harness serves it
+  define: { 'process.env.NODE_ENV': '"production"' },
+});
+```
+
+`mindmap/` is a full example with React. It is part of this repository and gets its types and `page.js` from `@harness/plugin-api`, which isn't on npm: outside of it, import `/api/plugins/page.js` as above, and copy `api/plugin.ts` and `api/page.d.ts` if you want the types.
 
 ## Limits
 

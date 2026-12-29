@@ -29,17 +29,16 @@ export class Workspaces {
   /**
    * A new folder for a project the user gave no folder: `<data>/projects/<name>`, with the name made
    * safe for file systems (`Second paper`, or `Second paper-2` if taken). Created right away, so
-   * the name stays reserved. Renaming the project later keeps the folder (sessions belong to it).
+   * the name stays reserved. `parent`: somewhere else than `projects` (plugins). Renaming the project later keeps the folder (sessions belong to it).
    */
-  newFolder(projectName: string): string {
-    const folder = this.newFolderPath(projectName);
+  newFolder(projectName: string, parent?: string): string {
+    const folder = this.newFolderPath(projectName, parent);
     mkdirSync(folder);
     return folder;
   }
 
   /** The folder `newFolder` would make for this name right now, without making it (the new-project dialog shows it). */
-  newFolderPath(projectName: string): string {
-    const parent = path.join(this.dataDir, 'projects');
+  newFolderPath(projectName: string, parent = path.join(this.dataDir, 'projects')): string {
     mkdirSync(parent, { recursive: true });
     let name = safeFileName(projectName);
     // Windows reserves these device names, with or without an extension.

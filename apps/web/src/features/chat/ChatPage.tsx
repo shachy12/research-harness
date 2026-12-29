@@ -13,6 +13,7 @@ import { ChangesPanel } from '@/features/editing/ChangesPanel'
 import { ForkDialog } from '@/features/fork/ForkDialog'
 import { ProposalBox } from '@/features/fork/ProposalBox'
 import { NodeModelPicker } from '@/features/model/NodeModelPicker'
+import { PluginBuildBar } from '@/features/plugins/PluginBuildBar'
 import { SandboxToggle } from '@/features/sandbox/SandboxToggle'
 import { DeleteNodeDialog } from '@/features/graph/DeleteNodeDialog'
 import { RenameDialog } from '@/features/rename/RenameDialog'
@@ -444,6 +445,7 @@ function Conversation({ detail, onDialog, hidden, onWorking }: {
             onFork={() => onDialog('fork-selection')}
             onClear={() => selection?.clear()}
           />
+          {node.direct && <PluginBuildBar projectId={node.projectId} working={working} />}
           {canWrite ? (
             <Composer
               nodeId={node.id}

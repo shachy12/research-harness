@@ -19,6 +19,10 @@ export async function packPlugins(out) {
     banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
   });
   fs.copyFileSync(path.join(here, 'api/page.js'), path.join(out, 'api/page.js'));
+  // What Claude reads when it makes a plugin with the user (apps/server/src/plugins/builder.ts).
+  for (const file of ['README.md', 'api/plugin.ts', 'api/page.d.ts', 'api/page.js', ...['plugin.json', 'package.json', 'build.mjs', 'tsconfig.json', 'src'].map((f) => `mindmap/${f}`)]) {
+    fs.cpSync(path.join(here, file), path.join(out, 'reference', file), { recursive: true, filter: (f) => !f.endsWith('.test.ts') });
+  }
   for (const name of fs.readdirSync(here)) {
     const folder = path.join(here, name);
     if (!fs.existsSync(path.join(folder, 'plugin.json'))) continue;

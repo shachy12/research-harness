@@ -10,6 +10,7 @@ import {
   PanelLeftOpenIcon,
   PencilIcon,
   PlusIcon,
+  PuzzleIcon,
   Trash2Icon,
 } from 'lucide-react'
 import { useState } from 'react'
@@ -156,7 +157,9 @@ function ProjectRow({ project: p, current, onRename, onDelete, onSandbox }: {
       )}
     >
       <Link to={`/projects/${p.id}`} className="flex min-w-0 flex-1 items-center gap-2" title={p.folder ?? undefined}>
-        <FolderIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        {p.pluginFor === null
+          ? <FolderIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          : <PuzzleIcon className="size-4 shrink-0 text-muted-foreground" aria-label="A plugin made with Claude" />}
         <span className="min-w-0 flex-1 truncate">{p.name}</span>
         {p.running ? (
           <span className="size-2 shrink-0 animate-pulse rounded-full bg-open" title="Working" />

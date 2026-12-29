@@ -19,6 +19,7 @@ const LABEL: Record<string, { icon: typeof SearchIcon; running: string; done: st
   suggest_page: { icon: BookPlusIcon, running: 'Suggesting page', done: 'Suggested page' },
   suggest_move: { icon: FolderInputIcon, running: 'Suggesting to move', done: 'Suggested to move' },
   suggest_folder: { icon: FolderPlusIcon, running: 'Suggesting folder', done: 'Suggested folder' },
+  check_plugin: { icon: PuzzleIcon, running: 'Checking the plugin', done: 'Checked the plugin' },
 }
 
 /** Tools that act on one local file. */

@@ -1,4 +1,5 @@
 import { z } from 'zod/v4';
+import { effortField, modelField } from './schemas.ts';
 
 // Plugins (see plugins/README.md): a folder with a plugin.json, loaded while Harness runs. Each has
 // data (kept by Harness), a tab (a web page) and tools for the model (a program of its own).
@@ -39,6 +40,13 @@ export interface PluginInfo extends PluginManifest {
   log: string;
   /** Changes when its page should be loaded again (Reload). */
   revision: number;
+  /** Where it is made with Claude (`Project.pluginFor`), or null. */
+  chat: PluginChat | null;
+}
+
+export interface PluginChat {
+  projectId: string;
+  nodeId: string;
 }
 
 /** A folder that can't be used as a plugin. */
@@ -57,6 +65,14 @@ export interface PluginsResponse {
 
 export const enablePluginSchema = z.object({ enabled: z.boolean() });
 export const linkPluginSchema = z.object({ folder: z.string().trim().min(1) });
+/** Start a chat in which Claude makes a plugin. `prompt`: what it should do, the chat's first message. */
+export const createPluginSchema = z.object({
+  name: z.string().trim().min(1, 'Name the plugin').max(40),
+  prompt: z.string().trim().min(1, 'Say what the plugin should do'),
+  model: modelField.optional(),
+  effort: effortField.optional(),
+});
+export type CreatePluginBody = z.infer<typeof createPluginSchema>;
 
 /** One JSON document of a plugin. `version` 0: there is none yet (then `value` is null). */
 export interface PluginDocument {

@@ -241,6 +241,8 @@ export const MIGRATIONS: string[] = [
   CREATE UNIQUE INDEX plugin_data_place ON plugin_data(plugin, project_id, COALESCE(node_id, ''), key);
   CREATE INDEX plugin_data_by_node ON plugin_data(node_id);
   `,
+  // 22: projects where Claude makes a plugin (`Project.pluginFor`): the project it is made for.
+  `ALTER TABLE projects ADD COLUMN plugin_for TEXT;`,
 ];
 
 /**

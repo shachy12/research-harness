@@ -215,11 +215,11 @@ export function segmentTurns(seg: Segment): ChatTurn[] {
  * Build the model request for a node: its full context as turns.
  * The last inherited turn carries a cache breakpoint, so sibling branches reuse the cached prefix.
  */
-export function buildChatRequest(graph: GraphReader, nodeId: string, extraTurns: ChatTurn[] = []): ChatRequest {
+export function buildChatRequest(graph: GraphReader, nodeId: string, extraTurns: ChatTurn[] = [], system = SYSTEM_PROMPT): ChatRequest {
   const inheritedCount = inheritedSegments(graph, nodeId).flatMap(segmentTurns).length;
   const turns = fullSegments(graph, nodeId).flatMap(segmentTurns);
   if (inheritedCount > 0) turns[inheritedCount - 1] = { ...turns[inheritedCount - 1], cacheBreakpoint: true };
-  return { system: SYSTEM_PROMPT, turns: [...turns, ...extraTurns] };
+  return { system, turns: [...turns, ...extraTurns] };
 }
 
 export const COMPACT_INSTRUCTION = `[A new branch is being forked from this conversation, and it will start from a compact of it instead of the whole conversation. Write that compact now: a self-contained summary that replaces this conversation for the new branch, which will see only what you write.

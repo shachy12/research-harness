@@ -78,7 +78,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   // HARNESS_UPDATE_CHECK=0 turns the npm check off.
   const updates = options.version && process.env.HARNESS_UPDATE_CHECK !== '0' ? new UpdateChecker(options.version) : undefined;
   updates?.start();
-  const plugins = new Plugins(repo, { builtin: options.pluginsDir ?? SOURCE_PLUGINS, user: path.join(dataDir, 'plugins') });
+  const plugins = new Plugins(repo, { builtin: options.pluginsDir ?? SOURCE_PLUGINS, user: path.join(dataDir, 'plugins') }, options.version);
   const api = createApp({
     repo,
     llm,

@@ -1,4 +1,5 @@
 import type {
+  CreatePluginBody,
   CreateProjectBody,
   DagNode,
   FileContent,
@@ -16,6 +17,7 @@ import type {
   NodeChanges,
   NodeDetail,
   NodeFiles,
+  PluginChat,
   PluginsResponse,
   Project,
   ProjectSummary,
@@ -259,6 +261,14 @@ export const useReloadPlugin = (projectId: string) =>
   usePluginMutation(projectId, (id: string) => api.post<{ toolsChanged: boolean }>(`/plugins/${id}/reload`))
 export const useLinkPlugin = (projectId: string) =>
   usePluginMutation(projectId, (folder: string) => api.post<{ id: string }>('/plugins/link', { folder }))
+/** Start a chat in which Claude makes a plugin; it is answering already when this returns. */
+export function useCreatePlugin(projectId: string) {
+  const refresh = useRefreshAll()
+  return useMutation({
+    mutationFn: (body: CreatePluginBody) => api.post<PluginChat>(`/projects/${projectId}/plugins`, body),
+    onSuccess: refresh,
+  })
+}
 export const useUnlinkPlugin = (projectId: string) =>
   usePluginMutation(projectId, (folder: string) => api.post('/plugins/unlink', { folder }))
 

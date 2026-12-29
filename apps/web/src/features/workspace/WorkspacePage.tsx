@@ -20,6 +20,11 @@ import './workspace.css'
  */
 export function WorkspacePage() {
   const projectId = useParams().projectId!
+  // A project gets a fresh one: the last project's tabs are gone, and must not be arranged for this one.
+  return <Workspace key={projectId} projectId={projectId} />
+}
+
+function Workspace({ projectId }: { projectId: string }) {
   const [params] = useSearchParams()
   const { hash, key } = useLocation()
   const query = params.toString()
@@ -56,7 +61,6 @@ export function WorkspacePage() {
   return (
     <PlacesContext value={places}>
       <DockviewReact
-        key={projectId}
         className="dock size-full"
         theme={THEME}
         components={PANELS}

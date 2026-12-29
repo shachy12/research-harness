@@ -39,8 +39,8 @@ export function isSkippedUploadName(name: string): boolean {
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const satisfies readonly Effort[];
 
 /** A model id (null: the provider's default). The server checks it against the provider's list. */
-const modelField = z.string().trim().min(1).max(100).nullable();
-const effortField = z.enum(EFFORTS).nullable();
+export const modelField = z.string().trim().min(1).max(100).nullable();
+export const effortField = z.enum(EFFORTS).nullable();
 
 /**
  * A new project. `folder` is an existing folder the model works in (e.g. a LaTeX repository); it
