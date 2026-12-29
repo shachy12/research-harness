@@ -17,6 +17,7 @@ const TOOL_ACTIVITY: Record<string, string> = {
   suggest_page: 'Suggesting the page',
   suggest_move: 'Suggesting a move',
   suggest_folder: 'Suggesting the folder',
+  check_plugin: 'Checking the plugin',
 };
 
 /** Tools that act on one local file, shown by its name. */
@@ -36,7 +37,7 @@ export function toolActivity(call: ToolCall): string {
   const what = TOOL_ACTIVITY[call.name] ?? 'Using a tool';
   if (FILE_TOOLS.has(call.name)) return `${what} ${call.input.split(/[\\/]/).pop()}`;
   if (call.name === 'ask_node') return `${what} "${call.node?.title || 'an earlier node'}"`;
-  if (call.name === 'fork_branches') return what;
+  if (call.name === 'fork_branches' || call.name === 'check_plugin') return what;
   return call.input ? `${what}: ${call.input}` : what;
 }
 

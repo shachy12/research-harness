@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import {
-  type BrokenPlugin, type DagNode, type PluginInfo, type PluginManifest, type PluginsResponse, type ToolCall,
+  type BrokenPlugin, type DagNode, type PluginChat, type PluginInfo, type PluginManifest, type PluginsResponse, type ToolCall,
   MAX_PLUGIN_DOCUMENT, MAX_TOOL_NAME, PLUGIN_MANIFEST, pluginKeySchema, pluginManifestSchema, pluginToolName,
 } from '@harness/shared';
 import type { Repository } from '../db/repository.ts';
@@ -19,6 +19,9 @@ export interface PluginFolders {
 
 /** The repository's plugins/ folder (packaged apps have a copy, see plugins/pack.mjs). */
 export const SOURCE_PLUGINS = fileURLToPath(new URL('../../../../plugins', import.meta.url));
+
+/** Harness's source code: shown to Claude when it makes a plugin (`Plugins.sourceUrl`). */
+const SOURCE_URL = 'https://github.com/shachy12/research-harness';
 
 const LINKED_FILE = 'linked.json';
 /** Harness's data for a plugin, next to the plugin's own: the note its model hasn't got yet. */
@@ -54,9 +57,17 @@ export class Plugins {
   private readonly programs = new Map<string, Program>();
   private readonly revisions = new Map<string, number>();
 
-  constructor(repo: Repository, folders: PluginFolders) {
+  /** What Claude reads to make a plugin: the guide, the interface and an example (as plugins/pack.mjs packs them, or the repository's plugins/). */
+  readonly reference: string;
+  readonly sourceUrl: string;
+
+  /** `version`: of the published package, whose source is under its tag. */
+  constructor(repo: Repository, folders: PluginFolders, version?: string) {
     this.repo = repo;
     this.folders = folders;
+    const packed = path.join(folders.builtin, 'reference');
+    this.reference = existsSync(packed) ? packed : folders.builtin;
+    this.sourceUrl = version ? `${SOURCE_URL}/tree/v${version}` : SOURCE_URL;
   }
 
   // ---- finding them ----
@@ -85,6 +96,7 @@ export class Plugins {
   list(projectId: string): PluginsResponse {
     const { found, broken } = this.scan();
     const enabled = new Set(this.repo.enabledPlugins(projectId));
+    const chats = this.chats();
     const plugins = found.map(({ manifest, folder, source }): PluginInfo => {
       const program = this.programs.get(manifest.id);
       const error = program?.process?.ended ?? program?.error ?? null;
@@ -97,9 +109,20 @@ export class Plugins {
         error,
         log: program?.log.text ?? '',
         revision: this.revisions.get(manifest.id) ?? 0,
+        chat: chats.get(path.resolve(folder)) ?? null,
       };
     });
     return { plugins, broken, folder: this.folders.user };
+  }
+
+  /** The projects where plugins are made with Claude, by the plugin's folder. */
+  private chats(): Map<string, PluginChat> {
+    const chats = new Map<string, PluginChat>();
+    for (const project of this.repo.listProjects()) {
+      const node = project.pluginFor !== null && project.folder ? this.repo.listNodes(project.id)[0] : undefined;
+      if (node) chats.set(path.resolve(project.folder!), { projectId: project.id, nodeId: node.id });
+    }
+    return chats;
   }
 
   private linked(): string[] {
@@ -185,7 +208,7 @@ export class Plugins {
     return program.starting;
   }
 
-  private runner(): string {
+  runner(): string {
     const packed = path.join(this.folders.builtin, 'api', 'runner.mjs');
     return existsSync(packed) ? packed : path.join(this.folders.builtin, 'api', 'runner.ts');
   }
@@ -324,7 +347,7 @@ function foldersIn(dir: string): string[] {
   }
 }
 
-function readManifest(folder: string): PluginManifest | { error: string } {
+export function readManifest(folder: string): PluginManifest | { error: string } {
   let json: unknown;
   try {
     json = JSON.parse(readFileSync(path.join(folder, PLUGIN_MANIFEST), 'utf8'));
@@ -337,7 +360,7 @@ function readManifest(folder: string): PluginManifest | { error: string } {
   return parsed.data;
 }
 
-function toolProblem(id: string, tools: Tool[]): string | null {
+export function toolProblem(id: string, tools: Tool[]): string | null {
   const long = tools.find((t) => pluginToolName(id, t.name).length > MAX_TOOL_NAME);
   return long ? `The tool name "${pluginToolName(id, long.name)}" is too long (up to ${MAX_TOOL_NAME} characters).` : null;
 }

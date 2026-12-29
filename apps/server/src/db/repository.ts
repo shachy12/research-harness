@@ -4,7 +4,7 @@ import { type Attachment, type BranchResult, type DagNode, type DeletedNode, typ
 import { GraphSnapshot } from '../dag/graph.ts';
 import { transaction } from './database.ts';
 
-interface ProjectRow { id: string; name: string; folder: string | null; archived: number; sandbox: string | null; created_at: string }
+interface ProjectRow { id: string; name: string; folder: string | null; archived: number; sandbox: string | null; plugin_for: string | null; created_at: string }
 interface NodeRow {
   id: string; project_id: string; title: string; parent_ids: string;
   status: NodeStatus; result: string | null; session_id: string | null; created_at: string;
@@ -38,7 +38,7 @@ const toSuggestion = (r: SuggestionRow): Suggestion => ({
 
 // projects.editing (migration 8) was a per-project switch for file editing, dropped the same day: editing is always on.
 const toProject = (r: ProjectRow): Project => ({
-  id: r.id, name: r.name, folder: r.folder, archived: r.archived === 1, sandbox: parseSandbox(r.sandbox), createdAt: r.created_at,
+  id: r.id, name: r.name, folder: r.folder, archived: r.archived === 1, sandbox: parseSandbox(r.sandbox), pluginFor: r.plugin_for, createdAt: r.created_at,
 });
 
 /** Stored sandbox settings, with defaults for anything missing (or for unreadable JSON). */
@@ -128,11 +128,14 @@ export class Repository {
     return rows.map((r) => ({ ...toProject(r), nodeCount: r.node_count, updatedAt: r.updated_at }));
   }
 
-  /** Create a project with an empty root node. `folder` null means the default location. */
-  createProject(id: string, name: string, rootTitle: string, folder: string | null = null): Project {
+  /**
+   * Create a project with an empty root node. `folder` null means the default location. A project
+   * that makes a plugin (`pluginFor`) works in its folder itself: that is where Harness loads it from.
+   */
+  createProject(id: string, name: string, rootTitle: string, folder: string | null = null, pluginFor: string | null = null): Project {
     return this.transaction(() => {
-      this.db.prepare('INSERT INTO projects (id, name, folder, created_at) VALUES (?, ?, ?, ?)').run(id, name, folder, now());
-      this.createNode({ projectId: id, title: rootTitle, parentIds: [] });
+      this.db.prepare('INSERT INTO projects (id, name, folder, plugin_for, created_at) VALUES (?, ?, ?, ?, ?)').run(id, name, folder, pluginFor, now());
+      this.createNode({ projectId: id, title: rootTitle, parentIds: [], direct: pluginFor !== null });
       return this.getProject(id)!;
     });
   }
@@ -158,7 +161,7 @@ export class Repository {
   resetProject(projectId: string, rootTitle: string): DagNode {
     return this.transaction(() => {
       this.db.prepare('DELETE FROM nodes WHERE project_id = ?').run(projectId); // messages cascade
-      return this.createNode({ projectId, title: rootTitle, parentIds: [] });
+      return this.createNode({ projectId, title: rootTitle, parentIds: [], direct: this.getProject(projectId)?.pluginFor != null });
     });
   }
 

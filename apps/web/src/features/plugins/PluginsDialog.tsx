@@ -1,11 +1,14 @@
 import type { PluginInfo } from '@harness/shared'
-import { FolderOpenIcon, PlusIcon, RefreshCwIcon, TriangleAlertIcon } from 'lucide-react'
+import { FolderOpenIcon, PlusIcon, RefreshCwIcon, SparklesIcon, TriangleAlertIcon } from 'lucide-react'
 import { useState } from 'react'
+import { Link } from 'react-router'
 import { toast } from 'sonner'
 import { useEnablePlugin, useGraph, useLinkPlugin, usePickFolder, usePlugins, useReloadPlugin, useUnlinkPlugin } from '@/api/queries'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { placesOf } from '@/app/places'
+import { CreatePlugin, Experimental } from './CreatePlugin'
 
 const hint = 'text-xs text-muted-foreground'
 
@@ -14,6 +17,7 @@ export function PluginsDialog({ projectId, onClose }: { projectId: string; onClo
   const list = usePlugins(projectId)
   const project = useGraph(projectId).data
   const unlink = useUnlinkPlugin(projectId)
+  const [adding, setAdding] = useState<'made' | 'folder' | null>(null)
   const talked = project?.nodes.some((n) => n.messageCount > 0) ?? false
 
   return (
@@ -29,7 +33,7 @@ export function PluginsDialog({ projectId, onClose }: { projectId: string; onClo
 
         {list.isError && <p className="text-sm text-destructive">{list.error.message}</p>}
         <ul className="grid gap-2">
-          {list.data?.plugins.map((p) => <PluginRow key={p.id} projectId={projectId} plugin={p} />)}
+          {list.data?.plugins.map((p) => <PluginRow key={p.id} projectId={projectId} plugin={p} onClose={onClose} />)}
           {list.data?.broken.map((b) => (
             <li key={b.folder} className="rounded-lg border border-destructive/40 p-3 text-sm">
               <div className="flex items-start gap-2">
@@ -43,13 +47,20 @@ export function PluginsDialog({ projectId, onClose }: { projectId: string; onClo
             </li>
           ))}
         </ul>
-        <AddPlugin projectId={projectId} folder={list.data?.folder ?? ''} />
+        {adding === 'made' && <CreatePlugin projectId={projectId} onCancel={() => setAdding(null)} onStarted={onClose} />}
+        {adding === 'folder' && <AddPlugin projectId={projectId} folder={list.data?.folder ?? ''} onDone={() => setAdding(null)} />}
+        {adding === null && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => setAdding('made')}><SparklesIcon /> Create with Claude… <Experimental /></Button>
+            <Button variant="outline" size="sm" onClick={() => setAdding('folder')}><PlusIcon /> Add plugin…</Button>
+          </div>
+        )}
       </DialogContent>
     </Dialog>
   )
 }
 
-function PluginRow({ projectId, plugin: p }: { projectId: string; plugin: PluginInfo }) {
+function PluginRow({ projectId, plugin: p, onClose }: { projectId: string; plugin: PluginInfo; onClose: () => void }) {
   const enable = useEnablePlugin(projectId)
   const reload = useReloadPlugin(projectId)
   const unlink = useUnlinkPlugin(projectId)
@@ -80,6 +91,11 @@ function PluginRow({ projectId, plugin: p }: { projectId: string; plugin: Plugin
       )}
       {(p.source !== 'builtin' || (p.enabled && p.error)) && (
         <div className="flex justify-end gap-1">
+          {p.chat && (
+            <Button variant="ghost" size="xs" nativeButton={false} render={<Link to={placesOf(p.chat.projectId, '').node(p.chat.nodeId)} onClick={onClose} />}>
+              <SparklesIcon /> Change it with Claude
+            </Button>
+          )}
           {p.source === 'linked' && <Button variant="ghost" size="xs" onClick={() => unlink.mutate(p.folder)}>Remove</Button>}
           <Button
             variant="outline"
@@ -98,18 +114,16 @@ function PluginRow({ projectId, plugin: p }: { projectId: string; plugin: Plugin
   )
 }
 
-function AddPlugin({ projectId, folder }: { projectId: string; folder: string }) {
+function AddPlugin({ projectId, folder, onDone }: { projectId: string; folder: string; onDone: () => void }) {
   const link = useLinkPlugin(projectId)
   const pick = usePickFolder("Choose the plugin's folder")
   const [path, setPath] = useState('')
-  const [open, setOpen] = useState(false)
-  if (!open) return <Button variant="outline" size="sm" className="justify-self-start" onClick={() => setOpen(true)}><PlusIcon /> Add plugin…</Button>
   return (
     <form
       className="grid gap-2 rounded-lg border p-3"
       onSubmit={(e) => {
         e.preventDefault()
-        if (path.trim()) link.mutate(path.trim(), { onSuccess: () => { setPath(''); setOpen(false) } })
+        if (path.trim()) link.mutate(path.trim(), { onSuccess: onDone })
       }}
     >
       <label htmlFor="plugin-folder" className="text-sm font-medium">The plugin's folder</label>

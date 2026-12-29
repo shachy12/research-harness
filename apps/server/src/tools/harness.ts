@@ -336,7 +336,7 @@ export class HarnessTools {
     const ctx: ReplyContext = {
       nodeId: target.id,
       workDir: this.workspaces.prepare(this.repo.getProject(asker.projectId)!),
-      request: buildChatRequest(graph, target.id, [{ role: 'user', content: message }]),
+      request: buildChatRequest(graph, target.id, [{ role: 'user', content: message }], this.runs.systemOf(asker.projectId)),
       message,
       session: this.runs.planFor(graph, target.id),
       model: target.model,

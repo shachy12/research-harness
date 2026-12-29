@@ -1,9 +1,10 @@
-import { readFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { zValidator } from '@hono/zod-validator';
 import {
-  type PluginDocument, type PluginsResponse, type SavedPluginDocument,
-  MAX_PLUGIN_DOCUMENT, enablePluginSchema, linkPluginSchema, pluginKeySchema, savePluginDocumentSchema,
+  type PluginChat, type PluginDocument, type PluginsResponse, type SavedPluginDocument,
+  MAX_PLUGIN_DOCUMENT, createPluginSchema, enablePluginSchema, linkPluginSchema, pluginKeySchema, savePluginDocumentSchema,
 } from '@harness/shared';
 import { type Context, Hono } from 'hono';
 import type { RouteDeps } from '../app.ts';
@@ -59,7 +60,7 @@ export function pluginRoutes({ plugins }: RouteDeps) {
 }
 
 /** `/api/projects/:projectId/plugins`: which plugins a project uses, and their data for the tabs. */
-export function projectPluginRoutes({ repo, plugins }: RouteDeps) {
+export function projectPluginRoutes({ repo, plugins, runs, workspaces, worktrees, checkModel }: RouteDeps) {
   const requireProject = (id: string) => {
     const project = repo.getProject(id);
     if (!project) throw notFound('Project');
@@ -81,6 +82,23 @@ export function projectPluginRoutes({ repo, plugins }: RouteDeps) {
     .get('/:projectId/plugins', (c) => {
       const { id } = requireProject(c.req.param('projectId'));
       return c.json<PluginsResponse>(plugins?.list(id) ?? { plugins: [], broken: [], folder: '' });
+    })
+    // Make a new plugin with Claude: a project in the plugin's own folder (which is where plugins are
+    // found), whose first message says what it should do.
+    .post('/:projectId/plugins', zValidator('json', createPluginSchema), async (c) => {
+      const target = requireProject(c.req.param('projectId'));
+      if (!plugins) throw new HttpError(400, 'Plugins are not available here.');
+      const { name, prompt, model = null, effort = null } = c.req.valid('json');
+      await checkModel(model, effort);
+      const folder = workspaces.newFolder(name, plugins.folders.user);
+      await writeFile(path.join(folder, '.gitignore'), 'node_modules/\n');
+      const project = repo.createProject(randomUUID(), name, 'Main thread', folder, target.pluginFor ?? target.id);
+      const root = repo.listNodes(project.id)[0];
+      if (model !== null || effort !== null) repo.setModelSettings(root.id, model, effort);
+      workspaces.prepare(project);
+      await worktrees.setUp(project).catch((err: unknown) => console.error(`[git] set up ${project.id}:`, err)); // tried again by its first reply
+      runs.start(root.id, prompt);
+      return c.json<PluginChat>({ projectId: project.id, nodeId: root.id }, 201);
     })
     .put('/:projectId/plugins/:id', zValidator('json', enablePluginSchema), async (c) => {
       const { id: projectId } = requireProject(c.req.param('projectId'));

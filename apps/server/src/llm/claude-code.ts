@@ -5,7 +5,6 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { type BranchResult, type Effort, type ModelOption, type ToolCall, MANAGED_DIR, branchResultSchema } from '@harness/shared';
 import { z } from 'zod/v4';
-import { SYSTEM_PROMPT } from '../dag/prompt.ts';
 import { type SessionPlan, firstMessage } from '../dag/session.ts';
 import { ALL_EFFORTS, KNOWN_MODELS, listModels, mergeModels } from './claude-models.ts';
 import { classifyError, toIsoTime } from './errors.ts';
@@ -219,7 +218,7 @@ export class ClaudeCodeProvider implements LLMProvider {
 
   async *streamReply(ctx: ReplyContext, signal: AbortSignal): AsyncIterable<ReplyEvent> {
     const sandbox = ctx.sandbox ?? null;
-    const flags = [...this.modelArgs(ctx), ...(sandbox ? sandboxToolArgs(sandbox.editDir !== null, true) : toolArgs(ctx.workDir, ctx.edit, ctx.mcpUrl))];
+    const flags = [...this.modelArgs(ctx), ...(sandbox ? sandboxToolArgs(sandbox.editDir !== null, true) : toolArgs(ctx.workDir, ctx.edit, ctx.mcpUrl, ctx.readable))];
     // The model, effort, tools and where it runs (this machine or which sandbox) are fixed when the
     // process starts: after a change, restart it (the session resumes; a new model re-reads the
     // history without the cache either way).
@@ -260,7 +259,7 @@ export class ClaudeCodeProvider implements LLMProvider {
       '--output-format', 'json',
       '--json-schema', JSON.stringify(RESULT_JSON_SCHEMA),
       '--tools', '',
-      ...this.commonArgs(),
+      ...this.commonArgs(ctx),
       ...this.modelArgs(ctx),
     ];
     const prompt = plan.mode === 'resume' ? ctx.message : firstMessage(plan, ctx.message);
@@ -282,7 +281,7 @@ export class ClaudeCodeProvider implements LLMProvider {
       ...(plan.mode === 'resume' ? ['--resume', plan.sessionId!, '--fork-session'] : sessionArgs(plan)),
       '--no-session-persistence',
       '--output-format', 'json',
-      ...this.commonArgs(),
+      ...this.commonArgs(ctx),
       ...this.modelArgs(ctx),
       ...(ctx.sandbox ? sandboxToolArgs(true, false) : answerToolArgs(ctx.mcpUrl)),
     ];
@@ -342,9 +341,9 @@ export class ClaudeCodeProvider implements LLMProvider {
     for (const id of [...this.live.keys()]) this.release(id);
   }
 
-  private commonArgs(): string[] {
+  private commonArgs(ctx: ReplyContext): string[] {
     return [
-      '--system-prompt', SYSTEM_PROMPT,
+      '--system-prompt', ctx.request.system,
       // Ignore the user's own Claude Code settings, memory files and MCP servers.
       '--setting-sources', '',
       '--strict-mcp-config',
@@ -366,7 +365,7 @@ export class ClaudeCodeProvider implements LLMProvider {
       '--verbose',
       '--include-partial-messages',
       ...sessionArgs(ctx.session),
-      ...this.commonArgs(),
+      ...this.commonArgs(ctx),
       ...flags,
     ];
     const nodeId = ctx.nodeId;
@@ -391,8 +390,9 @@ export class ClaudeCodeProvider implements LLMProvider {
  * --tools / --allowedTools: read-only, or with Edit/Write allowed only inside the node's copy; plus
  * the harness MCP server when there is one.
  */
-export function toolArgs(workDir: string, edit: ReplyContext['edit'], mcpUrl: string | null = null): string[] {
-  const harness = mcpUrl ? `,${HARNESS_ALLOWED}` : '';
+export function toolArgs(workDir: string, edit: ReplyContext['edit'], mcpUrl: string | null = null, readable: string[] = []): string[] {
+  // Allowed besides the editing: the harness tools, and reading other folders.
+  const harness = [mcpUrl ? `,${HARNESS_ALLOWED}` : '', ...readable.map((dir) => `,Read(${absoluteRule(dir)}/**)`)].join('');
   if (!edit) return ['--tools', TOOLS, '--allowedTools', PRE_APPROVED + harness, ...mcpArgs(mcpUrl)];
   const rel = path.relative(workDir, edit.dir).split(path.sep).join('/');
   if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error(`The editable copy must be inside the project folder: ${edit.dir}`);

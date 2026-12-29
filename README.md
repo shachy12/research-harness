@@ -82,6 +82,7 @@ On the graph, a solid line means "inherits the full context" and a dashed line l
 ### Plugins
 - A plugin adds a tab and tools the model can use with it. Turn them on per project with the **Plugins** button.
 - **Mindmap** comes with Harness: your map of the project's ideas, next to the chats. You edit it, and so can the model in any node when you ask; each idea says which chat it came from.
+- **Create with Claude… (experimental):** describe the plugin you need, and Claude writes and tests it with you in a chat of its own. One click turns it on in your project, and you go back to that chat to change it. The plugin, and Claude's commands in that chat, run on your computer with your permissions.
 - Write your own with a few files, no build step: see [plugins/README.md](plugins/README.md).
 
 ### Sandbox (secure mode)

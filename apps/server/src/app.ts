@@ -10,6 +10,7 @@ import { knowledgeRoutes } from './routes/knowledge.ts';
 import { nodeRoutes } from './routes/nodes.ts';
 import { pluginRoutes, projectPluginRoutes } from './routes/plugins.ts';
 import { projectRoutes } from './routes/projects.ts';
+import { CHECK_TOOL, checkPlugin } from './plugins/builder.ts';
 import type { Plugins } from './plugins/plugins.ts';
 import { RunManager } from './runs.ts';
 import { systemRoutes } from './routes/system.ts';
@@ -143,18 +144,30 @@ export function createApp(deps: AppDeps) {
     .route('/plugins', pluginRoutes(routeDeps))
     .route('/nodes', nodeRoutes(routeDeps))
     .route('/system', systemRoutes(routeDeps))
-    .route('/mcp', harnessMcpRoutes(tools, (id) => deps.repo.getNode(id) !== null, pluginTools(deps, runs)));
+    .route('/mcp', harnessMcpRoutes(tools, (id) => deps.repo.getNode(id) !== null, pluginTools(routeDeps)));
 }
 
-/** The plugins' tools for the MCP endpoint. */
-function pluginTools({ plugins, repo }: AppDeps, runs: RunManager): PluginTools | undefined {
+/** The plugins' tools for the MCP endpoint, and check_plugin where Claude makes a plugin. */
+function pluginTools({ plugins, repo, runs, workspaces, worktrees }: RouteDeps): PluginTools | undefined {
   if (!plugins) return undefined;
-  const node = (id: string) => repo.getNode(id)!;
+  const find = (id: string) => {
+    const node = repo.getNode(id)!;
+    return { node, project: repo.getProject(node.projectId)! };
+  };
   return {
-    list: (nodeId) => plugins.tools(node(nodeId).projectId),
+    list: async (nodeId) => {
+      const { project } = find(nodeId);
+      return [...(project.pluginFor === null ? [] : [CHECK_TOOL]), ...(await plugins.tools(project.id))];
+    },
     // A node that another one is asking something may only look (as when it is compacted).
-    call: (nodeId, chargeTo, name, args, signal) =>
-      plugins.call(node(nodeId), name, args, { replying: nodeId === chargeTo && runs.isRunning(nodeId), signal }),
+    call: async (nodeId, chargeTo, name, args, signal) => {
+      const { node, project } = find(nodeId);
+      const replying = nodeId === chargeTo && runs.isRunning(nodeId);
+      if (name !== CHECK_TOOL.name || project.pluginFor === null) return plugins.call(node, name, args, { replying, signal });
+      if (!replying) return { text: 'A plugin can only be checked while writing a reply to the user.', isError: true };
+      const dir = node.direct ? workspaces.folderOf(project) : worktrees.worktreeOf(project, nodeId);
+      return checkPlugin({ plugins, repo }, { project, node, dir }, args, signal);
+    },
   };
 }
 

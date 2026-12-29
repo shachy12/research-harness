@@ -7,7 +7,7 @@ import { Workspaces, safeFileName } from './workspace.ts';
 
 let dataDir: string;
 let workspaces: Workspaces;
-const project: Project = { id: 'p1', name: 'Test', folder: null, archived: false, sandbox: DEFAULT_SANDBOX_SETTINGS, createdAt: '' };
+const project: Project = { id: 'p1', name: 'Test', folder: null, archived: false, sandbox: DEFAULT_SANDBOX_SETTINGS, pluginFor: null, createdAt: '' };
 const bytes = (text: string) => new TextEncoder().encode(text);
 
 beforeEach(() => {

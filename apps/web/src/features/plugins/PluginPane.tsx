@@ -39,6 +39,7 @@ type Request = { harness: 1; event: 'ready' } | { harness: 1; id: number; method
 /**
  * The page runs in a sandboxed frame: it can't reach the app, its storage or the network. It only
  * gets what is passed on here: its own plugin's documents of this node and project.
+ * `allow-forms`: else a browser doesn't even tell the page about a submit; its CSP (form-action) lets none be sent.
  */
 function PluginFrame({ plugin, project, node, shown }: { plugin: PluginInfo; project: Project; node: DagNode | null; shown: boolean }) {
   const frame = useRef<HTMLIFrameElement>(null)
@@ -127,7 +128,7 @@ function PluginFrame({ plugin, project, node, shown }: { plugin: PluginInfo; pro
       ref={frame}
       title={plugin.name}
       src={`/api/plugins/${plugin.id}/page/`}
-      sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
+      sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"
       className="size-full border-0 bg-background"
     />
   )

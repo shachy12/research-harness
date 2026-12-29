@@ -21,6 +21,7 @@ import tls from 'node:tls';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { DEFAULT_SANDBOX_SETTINGS, type DagNode, type Project } from '@harness/shared';
+import { SYSTEM_PROMPT } from '../dag/prompt.ts';
 import type { SessionPlan } from '../dag/session.ts';
 import { ClaudeCodeProvider, dockerRunArgs, findClaudeExecutable } from '../llm/claude-code.ts';
 import type { ReplyContext, ReplyEvent, SandboxRun } from '../llm/provider.ts';
@@ -55,7 +56,7 @@ console.log(`docker: ${status.docker.state} ${status.docker.version ?? ''} ${sta
 console.log(`claude on this machine: ${status.cliVersion}`);
 if (status.docker.state !== 'ready') process.exit(2);
 
-const project: Project = { id: 'check', name: 'Sandbox check', folder, archived: false, sandbox: DEFAULT_SANDBOX_SETTINGS, createdAt: '' };
+const project: Project = { id: 'check', name: 'Sandbox check', folder, archived: false, sandbox: DEFAULT_SANDBOX_SETTINGS, pluginFor: null, createdAt: '' };
 const node: DagNode = {
   id: 'abcdef12-0000-4000-8000-000000000001', projectId: 'check', title: 'Check', titleSource: 'prompt', promptTitle: 'Check', parentIds: [],
   forkPoint: null, forkSession: null, status: 'open', result: null, resultUpto: null, mergeResults: null, mergePrompt: null,
@@ -216,7 +217,7 @@ if (!token) {
 } else {
   const NEW: SessionPlan = { mode: 'new', sessionId: null, preamble: null, transcript: [] };
   const ctx = (message: string, session: SessionPlan, sandboxed: boolean): ReplyContext => ({
-    nodeId: node.id, workDir: folder, message, session, request: { system: '', turns: [] }, model, effort: null,
+    nodeId: node.id, workDir: folder, message, session, request: { system: SYSTEM_PROMPT, turns: [] }, model, effort: null,
     edit: { dir: copy.editDir }, mcpUrl: null, sandbox: sandboxed ? run : null,
   });
   const collect = async (events: AsyncIterable<ReplyEvent>) => {

@@ -54,6 +54,8 @@ export interface ReplyContext {
    * Null: on this machine. Paths in `message` are already the container's.
    */
   sandbox?: SandboxRun | null;
+  /** Folders outside the project it may read as well (a reply that makes a plugin: the guide and examples). */
+  readable?: string[];
 }
 
 /** How to run the CLI in the sandbox: everything decided except the CLI's own arguments. */
