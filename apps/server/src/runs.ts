@@ -26,6 +26,7 @@ import { cleanTitle } from './llm/title.ts';
 import { conflict, notFound } from './routes/errors.ts';
 import { containerPath } from './sandbox/paths.ts';
 import { FakeSandbox, type Sandbox } from './sandbox/service.ts';
+import type { Plugins } from './plugins/plugins.ts';
 import type { Workspaces } from './workspace.ts';
 import type { NodeWorktree, Worktrees } from './worktrees.ts';
 
@@ -94,6 +95,7 @@ export interface RunOptions {
   sandbox?: Sandbox;
   /** Without it, models aren't told when knowledge base pages they read change. */
   knowledge?: Knowledge;
+  plugins?: Plugins;
 }
 
 /** A user message waiting for its reply: its text and files (the note telling the model about them is added when the run starts). */
@@ -142,6 +144,7 @@ export class RunManager {
   private readonly retryDelayMs: number;
   readonly sandbox: Sandbox;
   private readonly knowledge: Knowledge | null;
+  private readonly plugins: Plugins | null;
 
   constructor(repo: Repository, llm: LLMProvider, workspaces: Workspaces, worktrees: Worktrees, options: RunOptions = {}) {
     this.repo = repo;
@@ -154,6 +157,7 @@ export class RunManager {
     this.retryDelayMs = options.retryDelayMs ?? RETRY_DELAY_MS;
     this.sandbox = options.sandbox ?? new FakeSandbox();
     this.knowledge = options.knowledge ?? null;
+    this.plugins = options.plugins ?? null;
   }
 
   /**
@@ -784,6 +788,22 @@ export class RunManager {
     }
   }
 
+  /**
+   * The project's plugins: their tools (a model process that started with other ones is restarted,
+   * see `Plugins.toolsVersion`) and what they want the model to know, e.g. what the user changed in
+   * a plugin's tab. Not in the sandbox, where the model can't reach their tools.
+   */
+  private async withPlugins(run: Run, ctx: ReplyContext): Promise<ReplyContext> {
+    if (!this.plugins || run.sandboxed) return ctx;
+    const tools = ctx.mcpUrl ? await this.plugins.toolsVersion(run.projectId) : null;
+    const notes = await this.plugins.notes(this.repo.getNode(run.nodeId)!);
+    return {
+      ...ctx,
+      mcpUrl: tools ? `${ctx.mcpUrl}?tools=${tools}` : ctx.mcpUrl,
+      message: [...notes.map((n) => `[${n}]`), ctx.message].join('\n\n'),
+    };
+  }
+
   private async execute(run: Run, baseCtx: ReplyContext, pending: Pending): Promise<void> {
     const emit = (event: ChatStreamEvent) => this.emit(run, event);
     let failure: ProviderError | null = null;
@@ -821,7 +841,7 @@ export class RunManager {
     };
 
     try {
-      ctx = this.withKnowledgeNews(run, await this.prepare(run, baseCtx, pending));
+      ctx = await this.withPlugins(run, this.withKnowledgeNews(run, await this.prepare(run, baseCtx, pending)));
       // Stopped while the files were being prepared: the provider would never see that abort.
       if (run.abort.signal.aborted) throw new Error('Stopped before the model started.');
       await this.twice(reply, run.abort.signal, () => {
@@ -865,6 +885,7 @@ export class RunManager {
     if (saved) {
       this.repo.markTold(run.told);
       this.repo.markPagesTold(run.nodeId, run.toldPages);
+      if (!run.sandboxed) this.plugins?.notesDelivered(run.nodeId);
     }
 
     if (failure) {

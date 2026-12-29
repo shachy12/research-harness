@@ -1,5 +1,5 @@
-import type { ToolCall } from '@harness/shared'
-import { BookOpenIcon, BookPlusIcon, CircleAlertIcon, FilePenIcon, FilePlusIcon, FileSearchIcon, FileTextIcon, FolderInputIcon, FolderPlusIcon, FolderSearchIcon, GitForkIcon, GlobeIcon, LoaderIcon, MessageCircleQuestionMarkIcon, SearchIcon, TerminalIcon } from 'lucide-react'
+import { type ToolCall, pluginToolLabel } from '@harness/shared'
+import { BookOpenIcon, BookPlusIcon, CircleAlertIcon, FilePenIcon, FilePlusIcon, FileSearchIcon, FileTextIcon, FolderInputIcon, FolderPlusIcon, FolderSearchIcon, GitForkIcon, GlobeIcon, LoaderIcon, MessageCircleQuestionMarkIcon, PuzzleIcon, SearchIcon, TerminalIcon } from 'lucide-react'
 import { Markdown } from './Markdown'
 
 const LABEL: Record<string, { icon: typeof SearchIcon; running: string; done: string }> = {
@@ -43,7 +43,8 @@ export function ToolCalls({ calls }: { calls: ToolCall[] }) {
 }
 
 function ToolCallRow({ call }: { call: ToolCall }) {
-  const label = LABEL[call.name] ?? { icon: SearchIcon, running: 'Running', done: 'Ran' }
+  const plugin = pluginToolLabel(call.name)
+  const label = LABEL[call.name] ?? { icon: PuzzleIcon, running: plugin ?? 'Running', done: plugin ?? 'Ran' }
   const Icon = call.status === 'running' ? LoaderIcon : call.status === 'error' ? CircleAlertIcon : label.icon
   const verb = call.status === 'running' ? label.running : call.status === 'error' ? `${label.done} (failed)` : label.done
 

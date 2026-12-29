@@ -8,14 +8,16 @@ import { HttpError } from './routes/errors.ts';
 import { Knowledge } from './knowledge.ts';
 import { knowledgeRoutes } from './routes/knowledge.ts';
 import { nodeRoutes } from './routes/nodes.ts';
+import { pluginRoutes, projectPluginRoutes } from './routes/plugins.ts';
 import { projectRoutes } from './routes/projects.ts';
+import type { Plugins } from './plugins/plugins.ts';
 import { RunManager } from './runs.ts';
 import { systemRoutes } from './routes/system.ts';
 import type { Sandbox } from './sandbox/service.ts';
 import { type OpenInEditor, openInEditor } from './system/editor.ts';
 import { pickFolder } from './system/folder-picker.ts';
 import type { UpdateChecker } from './system/update-check.ts';
-import { HarnessTools, harnessMcpRoutes } from './tools/harness.ts';
+import { HarnessTools, type PluginTools, harnessMcpRoutes } from './tools/harness.ts';
 import type { Workspaces } from './workspace.ts';
 import { Worktrees } from './worktrees.ts';
 
@@ -44,6 +46,8 @@ export interface AppDeps {
   updates?: UpdateChecker;
   /** Runs sandboxed nodes (Docker; tests and the placeholder provider: a stand-in that runs nothing). */
   sandbox?: Sandbox;
+  /** Where plugins are found; without it there are none (most tests). */
+  plugins?: Plugins;
 }
 
 export interface RouteDeps extends AppDeps {
@@ -98,6 +102,7 @@ export function createApp(deps: AppDeps) {
     retryDelayMs: deps.retryDelayMs,
     sandbox: deps.sandbox,
     knowledge,
+    plugins: deps.plugins,
   });
   const tools = new HarnessTools({ repo: deps.repo, llm: deps.llm, runs, workspaces: deps.workspaces, knowledge, mcpUrl });
   const routeDeps: RouteDeps = {
@@ -134,9 +139,23 @@ export function createApp(deps: AppDeps) {
     })
     .route('/projects', projectRoutes(routeDeps))
     .route('/projects', knowledgeRoutes(routeDeps))
+    .route('/projects', projectPluginRoutes(routeDeps))
+    .route('/plugins', pluginRoutes(routeDeps))
     .route('/nodes', nodeRoutes(routeDeps))
     .route('/system', systemRoutes(routeDeps))
-    .route('/mcp', harnessMcpRoutes(tools, (id) => deps.repo.getNode(id) !== null));
+    .route('/mcp', harnessMcpRoutes(tools, (id) => deps.repo.getNode(id) !== null, pluginTools(deps, runs)));
+}
+
+/** The plugins' tools for the MCP endpoint. */
+function pluginTools({ plugins, repo }: AppDeps, runs: RunManager): PluginTools | undefined {
+  if (!plugins) return undefined;
+  const node = (id: string) => repo.getNode(id)!;
+  return {
+    list: (nodeId) => plugins.tools(node(nodeId).projectId),
+    // A node that another one is asking something may only look (as when it is compacted).
+    call: (nodeId, chargeTo, name, args, signal) =>
+      plugins.call(node(nodeId), name, args, { replying: nodeId === chargeTo && runs.isRunning(nodeId), signal }),
+  };
 }
 
 export type AppType = ReturnType<typeof createApp>;

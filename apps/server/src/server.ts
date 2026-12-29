@@ -10,6 +10,7 @@ import { ClaudeCodeProvider } from './llm/claude-code.ts';
 import { providerFromEnv } from './llm/index.ts';
 import { DockerSandbox, FakeSandbox, type Sandbox } from './sandbox/service.ts';
 import { harnessToolDefinitions } from './tools/harness.ts';
+import { Plugins, SOURCE_PLUGINS } from './plugins/plugins.ts';
 import { DEFAULT_ASK_LIMIT } from './runs.ts';
 import { staticFiles } from './static.ts';
 import { UpdateChecker } from './system/update-check.ts';
@@ -27,6 +28,8 @@ export interface ServerOptions {
   dbFile?: string;
   /** A built web UI to serve next to `/api` (the desktop app); without it, Vite serves the UI. */
   webDir?: string;
+  /** The plugins that come with Harness, as plugins/pack.mjs packs them (default: the repository's plugins/). */
+  pluginsDir?: string;
   /** Show a folder dialog (default: the OS's own, through a helper process; Electron passes its own). */
   pickFolder?: typeof PickFolder;
   /**
@@ -75,6 +78,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   // HARNESS_UPDATE_CHECK=0 turns the npm check off.
   const updates = options.version && process.env.HARNESS_UPDATE_CHECK !== '0' ? new UpdateChecker(options.version) : undefined;
   updates?.start();
+  const plugins = new Plugins(repo, { builtin: options.pluginsDir ?? SOURCE_PLUGINS, user: path.join(dataDir, 'plugins') });
   const api = createApp({
     repo,
     llm,
@@ -87,6 +91,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     pickFolder: options.pickFolder,
     updates,
     sandbox,
+    plugins,
   });
   let app: Hono = api;
   if (options.webDir) {
@@ -115,6 +120,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       updates?.stop();
       llm.dispose?.();
       sandbox.dispose?.();
+      plugins.dispose();
       if ('closeAllConnections' in server) server.closeAllConnections(); // open event streams would keep it alive
       await new Promise<void>((resolve) => server.close(() => resolve()));
       db.close();

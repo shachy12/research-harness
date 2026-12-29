@@ -7,3 +7,4 @@ export * from './models.ts';
 export * from './workspace.ts';
 export * from './sandbox.ts';
 export * from './pages.ts';
+export * from './plugins.ts';

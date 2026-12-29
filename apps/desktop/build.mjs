@@ -3,6 +3,7 @@
 import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import { build } from 'esbuild';
+import { packPlugins } from '../../plugins/pack.mjs';
 
 if (process.argv.includes('--web')) execSync('npm run build -w @harness/web', { stdio: 'inherit', cwd: '../..' });
 
@@ -24,3 +25,6 @@ await build({
 // read at run time from container/ next to the bundle (see apps/server/src/sandbox/stub.ts).
 fs.rmSync('dist/container', { recursive: true, force: true });
 fs.cpSync('../server/src/sandbox/container', 'dist/container', { recursive: true });
+
+// The built-in plugins: outside the app's archive, since they run as programs of their own.
+await packPlugins('dist/plugins');

@@ -4,6 +4,7 @@
 import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import { build } from 'esbuild';
+import { packPlugins } from '../../plugins/pack.mjs';
 
 if (process.argv.includes('--web')) execSync('npm run build -w @harness/web', { stdio: 'inherit', cwd: '../..' });
 
@@ -27,6 +28,8 @@ await build({ ...common, entryPoints: ['src/electron-main.ts'], outfile: 'dist/e
 // read at run time from container/ next to the bundle (see apps/server/src/sandbox/stub.ts).
 fs.rmSync('dist/container', { recursive: true, force: true });
 fs.cpSync('../server/src/sandbox/container', 'dist/container', { recursive: true });
+
+await packPlugins('plugins');
 
 const webDist = new URL('../web/dist/', import.meta.url);
 if (!fs.existsSync(new URL('index.html', webDist))) {

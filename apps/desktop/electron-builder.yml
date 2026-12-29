@@ -12,6 +12,8 @@ files:
 extraResources:
   - from: ../web/dist
     to: web
+  - from: dist/plugins
+    to: plugins
 win:
   target: nsis
 mac:

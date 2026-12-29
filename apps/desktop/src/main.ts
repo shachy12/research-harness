@@ -75,6 +75,7 @@ async function listen(): Promise<RunningServer> {
     dbFile: process.env.HARNESS_DB,
     hostname: '127.0.0.1', // this machine only
     webDir: devUrl ? undefined : webDir,
+    pluginsDir: path.join(app.isPackaged ? process.resourcesPath : path.join(repoRoot, 'apps/desktop/dist'), 'plugins'),
     pickFolder,
   };
   if (!devUrl && !fs.existsSync(path.join(webDir, 'index.html'))) {

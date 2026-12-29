@@ -230,7 +230,8 @@ export interface ToolCall {
   /**
    * 'web_search', 'web_fetch', 'read_file', 'find_files', 'search_files', 'edit_file', 'write_file',
    * 'shell', or the harness tools 'fork_branches', 'ask_node', 'list_pages', 'read_page',
-   * 'suggest_edit', 'suggest_page', 'suggest_move' and 'suggest_folder'.
+   * 'suggest_edit', 'suggest_page', 'suggest_move' and 'suggest_folder', or a plugin's tool
+   * (`<plugin id>_<tool>`).
    */
   name: string;
   /** The search query, URL, file path, search pattern, shell command, or the question asked of a node. */
@@ -238,7 +239,7 @@ export interface ToolCall {
   status: 'running' | 'done' | 'error';
   results: { title: string; url: string }[];
   error?: string;
-  /** What a shell command printed (its end, if long), or a node's answer (ask_node). */
+  /** What a shell command printed (its end, if long), a node's answer (ask_node), or what a plugin's tool answered. */
   output?: string;
   /** The node an ask_node call asked (its title as of the call). */
   node?: { id: string; title: string };
