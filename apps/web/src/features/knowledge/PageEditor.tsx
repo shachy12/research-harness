@@ -52,6 +52,8 @@ export function PageEditor({ projectId, page, pages, suggestions, links, actions
   const [crepe, setCrepe] = useState<Crepe | null>(null)
   /** The editor's text, as last reported: the suggestions are placed again when it changes. */
   const [text, setText] = useState(saver.text)
+  /** Counts the versions from disk put into the editor: it doesn't report those, and they can wipe suggestions out of the text. */
+  const [shown, setShown] = useState(0)
   const [placed, setPlaced] = useState<(PlacedEdit & { invisible: boolean })[]>([])
   /** The element each card is drawn into: made once per suggestion, so what is typed in a card stays. */
   const [holders] = useState(() => new Map<string, HTMLElement>())
@@ -152,6 +154,7 @@ export function PageEditor({ projectId, page, pages, suggestions, links, actions
   /** Show the saver's text (the version on disk); undo keeps only the user's own edits. */
   const showSaved = useCallback(() => {
     crepe?.setMarkdown(saver.text, { addToHistory: false })
+    setShown((n) => n + 1)
   }, [crepe, saver])
 
   // The page changed on disk: an accepted suggestion, or another program.
@@ -159,6 +162,7 @@ export function PageEditor({ projectId, page, pages, suggestions, links, actions
     if (!crepe) return
     const now = crepe.getMarkdown()
     if (now !== saver.text) saver.edited(now) // typed a moment ago, not reported yet
+    // eslint-disable-next-line react/set-state-in-effect -- the editor (not React) changed: the suggestions are placed again
     if (saver.incoming(page.content)) showSaved()
   }, [crepe, page.content, saver, showSaved])
 
@@ -184,7 +188,7 @@ export function PageEditor({ projectId, page, pages, suggestions, links, actions
     view.dispatch(view.state.tr.setMeta(cards, DecorationSet.create(view.state.doc, decorations)))
     // eslint-disable-next-line react/set-state-in-effect -- what the editor (not React) worked out: where each card goes
     setPlaced(edits.map((e) => ({ ...e.edit, invisible: e.changes.length === 0 })))
-  }, [crepe, suggestions, text, holders])
+  }, [crepe, suggestions, text, shown, holders])
 
   const insertLink = (to: KnowledgePage) => {
     setLinking(false)

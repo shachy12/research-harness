@@ -38,6 +38,8 @@ export interface AppDeps {
   askLimit?: number;
   /** How long questions wait for approval before they count as unanswered (tests shorten it). */
   askApprovalTimeoutMs?: number;
+  /** How long to wait before the automatic second try of a failed model call (tests shorten it). */
+  retryDelayMs?: number;
   /** Checks npm for a newer version (the npx package only); absent: GET /version reports nothing. */
   updates?: UpdateChecker;
   /** Runs sandboxed nodes (Docker; tests and the placeholder provider: a stand-in that runs nothing). */
@@ -93,6 +95,7 @@ export function createApp(deps: AppDeps) {
     mcpUrl,
     askLimit: deps.askLimit,
     approvalTimeoutMs: deps.askApprovalTimeoutMs,
+    retryDelayMs: deps.retryDelayMs,
     sandbox: deps.sandbox,
     knowledge,
   });
